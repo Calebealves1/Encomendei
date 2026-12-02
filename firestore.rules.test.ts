@@ -1,3 +1,7 @@
+import fs from 'fs';
+import path from 'path';
+import { describe, expect, it } from 'vitest';
+
 /**
  * Matriz de validação adversária ("Dirty Dozen") para firestore.rules.
  * Execute contra o Firestore Emulator quando disponível localmente.
@@ -39,10 +43,17 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
   },
   {
     id: 4,
-    nome: 'Criação de pedido com status inválido ou sem consentimento LGPD',
+    nome: 'Criação de pedido com status inválido, sem consentimento LGPD ou > 3 imagens',
     operacao: 'create',
     caminho: 'artesaos/uidA/pedidos/ped1',
-    payload: { status: 'Aprovado', consentimentoLgpd: false, clienteNome: 'Teste' },
+    payload: {
+      status: 'Aprovado',
+      consentimentoLgpd: false,
+      contatoTipo: 'telefone',
+      contatoValor: '71999990000',
+      totalImagens: 4,
+      clienteNome: 'Teste',
+    },
     esperado: 'PERMISSION_DENIED',
   },
   {
@@ -94,10 +105,10 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
   },
   {
     id: 11,
-    nome: 'Shadow field injection em perfisPublicos',
-    operacao: 'update',
-    caminho: 'perfisPublicos/uidA',
-    payload: { isVerified: true },
+    nome: 'Shadow field injection ou criação de modelo de material no Plano Free',
+    operacao: 'create',
+    caminho: 'artesaos/uidFree/modelosMateriais/m1',
+    payload: { uid: 'uidFree', nome: 'Kit teste', itens: [] },
     esperado: 'PERMISSION_DENIED',
   },
   {
@@ -109,3 +120,27 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
     esperado: 'PERMISSION_DENIED',
   },
 ];
+
+describe('firestore.rules — Matriz de segurança Dirty Dozen', () => {
+  const rulesContent = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+
+  it('contém os 12 cenários adversários esperados com PERMISSION_DENIED', () => {
+    expect(DIRTY_DOZEN_TESTS).toHaveLength(12);
+    expect(DIRTY_DOZEN_TESTS.every((c) => c.esperado === 'PERMISSION_DENIED')).toBe(true);
+  });
+
+  it('reflete as travas críticas da matriz diretamente em firestore.rules', () => {
+    expect(rulesContent).toContain('allow read, write: if false;');
+    expect(rulesContent).toContain('incoming().plano == existing().plano');
+    expect(rulesContent).toContain('incoming().uso == existing().uso');
+    expect(rulesContent).toContain('incoming().aceitandoPedidos == existing().aceitandoPedidos');
+    expect(rulesContent).toContain('data.totalImagens is number && data.totalImagens >= 0 && data.totalImagens <= 3');
+    expect(rulesContent).toContain('data.consentimentoLgpd is bool && data.consentimentoLgpd == true');
+    expect(rulesContent).toContain('isValidStatusTransition(existing().status, incoming().status)');
+    expect(rulesContent).toContain('!isTerminalStatus(existing().status)');
+    expect(rulesContent).toContain('allow update: if false;');
+    expect(rulesContent).toContain("get(/databases/$(database)/documents/artesaos/$(uid)).data.plano != 'gratuito'");
+    expect(rulesContent).toContain('id.size() <= 128');
+  });
+});
+

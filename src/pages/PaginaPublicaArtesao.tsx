@@ -18,13 +18,17 @@ import { comprimirImagemNoNavegador, formatarTamanhoBytes } from '../lib/imagens
 import {
   MAX_IMAGENS_POR_PEDIDO,
   MENSAGEM_LIMITE_PUBLICO,
+  TIPOS_CONTATO_CLIENTE,
   formatarMoedaBrl,
+  normalizarPlano,
   obterMesReferenciaBahia,
+  resolverDisponibilidadeMensal,
   validarConsentimentoLgpd,
+  validarContatoCliente,
   validarListaImagensPedido,
   validarSlug,
-  verificarLimitePlano,
   type ImagemAnexadaPayload,
+  type TipoContatoCliente,
 } from '../lib/regras';
 import type { ItemPortfolioDoc, PerfilPublicoDoc } from '../lib/tipos';
 import vasePortfolioImg from '../assets/images/portfolio_ceramic_vase_1795566420798.jpg';
@@ -98,8 +102,8 @@ export function PaginaPublicaArtesao() {
 
   // Formulário de pedido sem conta
   const [clienteNome, setClienteNome] = useState('');
-  const [clienteEmail, setClienteEmail] = useState('');
-  const [clienteWhatsApp, setClienteWhatsApp] = useState('');
+  const [contatoTipo, setContatoTipo] = useState<TipoContatoCliente>('telefone');
+  const [contatoValor, setContatoValor] = useState('');
   const [categoria, setCategoria] = useState('');
   const [titulo, setTitulo] = useState('');
   const [descricao, setDescricao] = useState('');
@@ -113,6 +117,12 @@ export function PaginaPublicaArtesao() {
   const [errosCampos, setErrosCampos] = useState<Record<string, string>>({});
   const [erroEnvio, setErroEnvio] = useState<string | null>(null);
   const [pedidoCriadoCodigo, setPedidoCriadoCodigo] = useState<string | null>(null);
+
+  useEffect(() => {
+    document.title = perfil
+      ? `${perfil.nomeAtelie} — Encomendei`
+      : 'Página pública — Encomendei';
+  }, [perfil]);
 
   useEffect(() => {
     if (!authPronto) return;
@@ -205,7 +215,7 @@ export function PaginaPublicaArtesao() {
           prazoMedioDias: p.prazoMedioDias,
           aceitandoPedidos: Boolean(p.aceitandoPedidos),
           ativo: Boolean(p.ativo),
-          plano: p.plano || 'gratuito',
+          plano: normalizarPlano(p.plano),
           mesContagem: p.mesContagem || '',
           pedidosNoMes: typeof p.pedidosNoMes === 'number' ? p.pedidosNoMes : 0,
           corDestaque: p.corDestaque || '#2D254E',
@@ -298,14 +308,13 @@ export function PaginaPublicaArtesao() {
 
     if (ehExemplo) {
       setErroEnvio(
-        'Esta é uma vitrine demonstrativa. Crie sua conta para gerar sua página pública real e receber pedidos no Firestore.'
+        'Esta é uma página demonstrativa. Crie sua conta para gerar sua página pública real e receber pedidos.'
       );
       return;
     }
 
     const clienteNomeLimpo = clienteNome.trim().slice(0, 100);
-    const clienteEmailLimpo = clienteEmail.trim().slice(0, 120).toLowerCase();
-    const clienteWhatsAppLimpo = clienteWhatsApp.trim().slice(0, 30);
+    const validacaoContato = validarContatoCliente(contatoTipo, contatoValor);
     const categoriaLimpa = categoria.trim().slice(0, 60);
     const tituloLimpo = titulo.trim().slice(0, 120);
     const descricaoLimpa = descricao.trim().slice(0, 2000);
@@ -317,8 +326,8 @@ export function PaginaPublicaArtesao() {
     if (clienteNomeLimpo.length < 2) {
       camposInvalidos.clienteNome = 'Informe seu nome completo (mínimo 2 caracteres).';
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clienteEmailLimpo) || clienteEmailLimpo.length > 120) {
-      camposInvalidos.clienteEmail = 'Informe um e-mail válido para contato.';
+    if (!validacaoContato.valido) {
+      camposInvalidos.contatoValor = validacaoContato.erro || 'Informe um contato válido.';
     }
     if (categoriaLimpa.length < 2) {
       camposInvalidos.categoria = 'Selecione ou informe a categoria da peça.';
@@ -374,9 +383,15 @@ export function PaginaPublicaArtesao() {
         perfilAtual.mesContagem === mesAtualBahia && typeof perfilAtual.pedidosNoMes === 'number'
           ? perfilAtual.pedidosNoMes
           : 0;
-      const checagemLimite = verificarLimitePlano(perfilAtual.plano || 'gratuito', usoAtualMes);
+      const disponibilidade = resolverDisponibilidadeMensal({
+        plano: perfilAtual.plano,
+        usoNoMes: usoAtualMes,
+        aceitandoPedidos: perfilAtual.aceitandoPedidos,
+        mesArmazenado: perfilAtual.mesContagem,
+        mesAtual: mesAtualBahia,
+      });
 
-      if (perfilAtual.aceitandoPedidos === false || !checagemLimite.permitido) {
+      if (!disponibilidade.permitido) {
         setPerfil((prev) =>
           prev
             ? {
@@ -403,8 +418,8 @@ export function PaginaPublicaArtesao() {
         uidArtesao: perfil.uid,
         codigo: codigoPedido,
         clienteNome: clienteNomeLimpo,
-        clienteEmail: clienteEmailLimpo,
-        clienteWhatsApp: clienteWhatsAppLimpo,
+        contatoTipo,
+        contatoValor: validacaoContato.valorLimpo,
         categoria: categoriaLimpa,
         titulo: tituloLimpo,
         descricao: descricaoLimpa,
@@ -446,12 +461,19 @@ export function PaginaPublicaArtesao() {
         });
       }
 
-      batch.update(doc(db, 'perfisPublicos', perfil.uid), {
+      const precisaReabrirMes =
+        perfilAtual.aceitandoPedidos === false && perfilAtual.mesContagem !== mesAtualBahia;
+      const atualizacaoPerfil: Record<string, unknown> = {
         mesContagem: mesAtualBahia,
         pedidosNoMes: usoAtualMes + 1,
         ultimoPedidoId: pedidoRef.id,
         atualizadoEm: serverTimestamp(),
-      });
+      };
+      if (precisaReabrirMes) {
+        atualizacaoPerfil.aceitandoPedidos = true;
+      }
+
+      batch.update(doc(db, 'perfisPublicos', perfil.uid), atualizacaoPerfil);
 
       await batch.commit();
 
@@ -459,6 +481,7 @@ export function PaginaPublicaArtesao() {
         prev
           ? {
               ...prev,
+              aceitandoPedidos: precisaReabrirMes ? true : prev.aceitandoPedidos,
               mesContagem: mesAtualBahia,
               pedidosNoMes: usoAtualMes + 1,
             }
@@ -466,8 +489,7 @@ export function PaginaPublicaArtesao() {
       );
       setPedidoCriadoCodigo(codigoPedido);
       setClienteNome('');
-      setClienteEmail('');
-      setClienteWhatsApp('');
+      setContatoValor('');
       setTitulo('');
       setDescricao('');
       setCor('');
@@ -482,7 +504,7 @@ export function PaginaPublicaArtesao() {
         info.error.includes('Missing or insufficient permissions')
       ) {
         setErroEnvio(
-          'Não foi possível registrar o pedido: verifique se o artesão ainda possui cota mensal disponível e se os campos obrigatórios e o consentimento LGPD estão completos.'
+          'Não foi possível registrar o pedido no momento. Verifique se todos os campos obrigatórios e o consentimento LGPD estão preenchidos.'
         );
       } else if (info.error.includes('offline') || info.error.includes('unavailable')) {
         setErroEnvio('Sem conexão com o banco de dados no momento. Tente novamente em instantes.');
@@ -499,8 +521,14 @@ export function PaginaPublicaArtesao() {
     perfil && perfil.mesContagem === mesAtualBahia && typeof perfil.pedidosNoMes === 'number'
       ? perfil.pedidosNoMes
       : 0;
-  const checagemLimitePublico = verificarLimitePlano(perfil?.plano || 'gratuito', usoPublicoMes);
-  const podeReceberPedidos = Boolean(perfil?.aceitandoPedidos) && checagemLimitePublico.permitido;
+  const disponibilidadePublica = resolverDisponibilidadeMensal({
+    plano: perfil?.plano,
+    usoNoMes: usoPublicoMes,
+    aceitandoPedidos: perfil?.aceitandoPedidos,
+    mesArmazenado: perfil?.mesContagem,
+    mesAtual: mesAtualBahia,
+  });
+  const podeReceberPedidos = Boolean(perfil) && disponibilidadePublica.permitido;
 
   const categoriasDisponiveis = Array.from(
     new Set(portfolio.map((item) => item.categoria).filter(Boolean))
@@ -509,6 +537,9 @@ export function PaginaPublicaArtesao() {
     categoriaFiltro === 'todas'
       ? portfolio
       : portfolio.filter((item) => item.categoria === categoriaFiltro);
+
+  const contatoSelecionadoConfig =
+    TIPOS_CONTATO_CLIENTE.find((t) => t.id === contatoTipo) || TIPOS_CONTATO_CLIENTE[0];
 
   return (
     <div className="min-h-screen bg-[#FAF9FC] text-[#2D254E]">
@@ -538,13 +569,13 @@ export function PaginaPublicaArtesao() {
           {ehExemplo && (
             <div className="bg-[#2D254E] text-white rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 text-sm">
               <span>
-                Vitrine demonstrativa: explore como seus clientes visualizam seu portfólio e o formulário LGPD.
+                Página demonstrativa do Encomendei: explore como seus clientes visualizam seu portfólio e o formulário LGPD.
               </span>
               <Link
                 to="/entrar"
                 className="px-3.5 py-1.5 rounded-lg bg-[#94D665] text-[#2D254E] font-semibold text-xs whitespace-nowrap"
               >
-                Criar minha vitrine real
+                Criar minha página real
               </Link>
             </div>
           )}
@@ -563,7 +594,7 @@ export function PaginaPublicaArtesao() {
             </div>
           )}
 
-          {/* Cabeçalho público do artesão (REQ01: foto, nome, descrição e botão Pedir orçamento) */}
+          {/* Cabeçalho público do artesão */}
           <section className="bg-white border border-[#E4DFEC] rounded-2xl p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 max-w-2xl">
               {perfil.fotoBase64 ? (
@@ -720,7 +751,7 @@ export function PaginaPublicaArtesao() {
                 Solicitar encomenda sob medida
               </h2>
               <p className="text-sm text-[#728168]">
-                Não é necessário criar conta. Descreva sua peça e envie até 5 imagens de referência.
+                Não é necessário criar conta. Descreva sua peça e envie até {MAX_IMAGENS_POR_PEDIDO} imagens de referência.
               </p>
             </div>
 
@@ -732,7 +763,7 @@ export function PaginaPublicaArtesao() {
                     {MENSAGEM_LIMITE_PUBLICO}
                   </p>
                   <p className="text-xs text-[#728168] mt-1">
-                    O limite mensal de encomendas deste artesão foi atingido. O recebimento reabre no dia 1º do próximo mês.
+                    No momento a agenda está fechada para novas solicitações.
                   </p>
                 </div>
               </div>
@@ -747,7 +778,7 @@ export function PaginaPublicaArtesao() {
                 <p className="text-sm text-[#2D254E]/85">
                   Código de acompanhamento:{' '}
                   <strong className="font-mono">{pedidoCriadoCodigo}</strong>. O ateliê recebeu sua
-                  solicitação e fará o contato com o orçamento diretamente pelos canais combinados.
+                  solicitação e fará o contato com o orçamento diretamente pelo contato que você informou.
                 </p>
                 <button
                   type="button"
@@ -786,34 +817,44 @@ export function PaginaPublicaArtesao() {
 
                   <label className="block">
                     <span className="block text-xs font-medium text-[#728168] mb-1">
-                      Seu e-mail de contato *
+                      Canal de contato *
                     </span>
-                    <input
-                      type="email"
-                      maxLength={120}
-                      value={clienteEmail}
-                      onChange={(e) => setClienteEmail(e.target.value)}
-                      className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
-                        errosCampos.clienteEmail ? 'border-red-400' : 'border-[#E4DFEC]'
-                      }`}
-                    />
-                    {errosCampos.clienteEmail && (
-                      <span className="text-xs text-red-600 mt-1 block">{errosCampos.clienteEmail}</span>
-                    )}
+                    <select
+                      value={contatoTipo}
+                      onChange={(e) => {
+                        setContatoTipo(e.target.value as TipoContatoCliente);
+                        setErrosCampos((prev) => {
+                          const { contatoValor: _, ...rest } = prev;
+                          return rest;
+                        });
+                      }}
+                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6]"
+                    >
+                      {TIPOS_CONTATO_CLIENTE.map((tipo) => (
+                        <option key={tipo.id} value={tipo.id}>
+                          {tipo.label}
+                        </option>
+                      ))}
+                    </select>
                   </label>
 
                   <label className="block">
                     <span className="block text-xs font-medium text-[#728168] mb-1">
-                      WhatsApp / Telefone (opcional)
+                      {contatoSelecionadoConfig.label} *
                     </span>
                     <input
-                      type="tel"
-                      maxLength={30}
-                      value={clienteWhatsApp}
-                      onChange={(e) => setClienteWhatsApp(e.target.value)}
-                      placeholder="(71) 99999-0000"
-                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg focus:outline-none focus:border-[#D065D6]"
+                      type={contatoTipo === 'email' ? 'email' : contatoTipo === 'telefone' ? 'tel' : 'text'}
+                      maxLength={120}
+                      value={contatoValor}
+                      onChange={(e) => setContatoValor(e.target.value)}
+                      placeholder={contatoSelecionadoConfig.placeholder}
+                      className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
+                        errosCampos.contatoValor ? 'border-red-400' : 'border-[#E4DFEC]'
+                      }`}
                     />
+                    {errosCampos.contatoValor && (
+                      <span className="text-xs text-red-600 mt-1 block">{errosCampos.contatoValor}</span>
+                    )}
                   </label>
                 </div>
 
@@ -942,7 +983,7 @@ export function PaginaPublicaArtesao() {
                   </label>
                 </div>
 
-                {/* Upload e pré-visualização de imagens comprimidas */}
+                {/* Upload e pré-visualização de imagens comprimidas (RT-IMAGENS) */}
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -950,7 +991,7 @@ export function PaginaPublicaArtesao() {
                         Imagens de referência ({imagens.length}/{MAX_IMAGENS_POR_PEDIDO})
                       </span>
                       <span className="text-xs text-[#728168]">
-                        JPG, PNG ou WEBP — comprimidas automaticamente no navegador (máx. 1280px).
+                        JPG, PNG ou WEBP — comprimidas automaticamente no navegador (máx. 1280px e 500 KB).
                       </span>
                     </div>
                     {imagens.length < MAX_IMAGENS_POR_PEDIDO && (
@@ -970,7 +1011,7 @@ export function PaginaPublicaArtesao() {
                   </div>
 
                   {imagens.length > 0 && (
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {imagens.map((img, idx) => (
                         <div
                           key={`${img.nome}-${idx}`}
@@ -999,7 +1040,7 @@ export function PaginaPublicaArtesao() {
                   )}
                 </div>
 
-                {/* Consentimento LGPD obrigatório (RN03) */}
+                {/* Consentimento LGPD obrigatório (RT-LGPD) */}
                 <label className="flex items-start gap-3 p-4 rounded-xl bg-[#FAF9FC] border border-[#E4DFEC] cursor-pointer">
                   <input
                     type="checkbox"

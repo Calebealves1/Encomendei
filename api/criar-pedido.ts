@@ -2,9 +2,11 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminFirestore } from './_lib/firebaseAdmin.ts';
 import {
+  MENSAGEM_LIMITE_PUBLICO,
   obterMesReferenciaBahia,
   obterPlanoConfig,
   validarConsentimentoLgpd,
+  validarContatoCliente,
   validarListaImagensPedido,
   validarSlug,
   verificarLimitePlano,
@@ -14,10 +16,6 @@ import {
 function limparTexto(valor: unknown, maxLen: number): string {
   if (typeof valor !== 'string') return '';
   return valor.trim().slice(0, maxLen);
-}
-
-function validarEmailBasico(email: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 120;
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -33,12 +31,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const slug = limparTexto(body.slug, 40).toLowerCase();
   const uidBody = limparTexto(body.uidArtesao, 128);
   const clienteNome = limparTexto(body.clienteNome, 100);
-  const clienteEmail = limparTexto(body.clienteEmail, 120).toLowerCase();
-  const clienteWhatsApp = limparTexto(body.clienteWhatsApp, 30);
+  const contatoTipo = limparTexto(body.contatoTipo, 20);
+  const checkContato = validarContatoCliente(contatoTipo, body.contatoValor);
   const categoria = limparTexto(body.categoria, 60);
   const titulo = limparTexto(body.titulo, 120);
   const descricao = limparTexto(body.descricao, 2000);
-  const medidas = limparTexto(body.medidas, 200);
+  const cor = limparTexto(body.cor, 60);
+  const tamanho = limparTexto(body.tamanho, 100);
+  const medidas = limparTexto(body.medidas, 200) || tamanho;
   const prazoDesejadoTexto = limparTexto(body.prazoDesejadoTexto, 80);
   const consentimentoLgpd = validarConsentimentoLgpd(body.consentimentoLgpd);
 
@@ -60,13 +60,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (!slug && !uidBody) {
     campos.slug = 'Ateliê de destino não identificado.';
   } else if (slug && !validarSlug(slug).valido) {
+    // RT-SLUG
     campos.slug = 'Endereço do ateliê inválido.';
   }
   if (clienteNome.length < 2) {
     campos.clienteNome = 'Informe seu nome completo (mínimo 2 caracteres).';
   }
-  if (!validarEmailBasico(clienteEmail)) {
-    campos.clienteEmail = 'Informe um e-mail válido para contato.';
+  if (!checkContato.valido) {
+    campos.contatoValor = checkContato.erro || 'Informe um contato válido para resposta.';
   }
   if (categoria.length < 2) {
     campos.categoria = 'Selecione ou informe a categoria da peça.';
@@ -78,15 +79,18 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     campos.descricao = 'Descreva os detalhes da encomenda (mínimo 10 caracteres).';
   }
   if (!consentimentoLgpd) {
+    // RT-LGPD
     campos.consentimentoLgpd = 'É obrigatório concordar com o uso dos dados (LGPD).';
   }
 
+  // RT-IMAGENS: até 3 imagens por pedido
   const validacaoImagens = validarListaImagensPedido(body.imagens);
   if (!validacaoImagens.valido) {
     campos.imagens = validacaoImagens.erro || 'Imagens inválidas.';
   }
 
   if (Object.keys(campos).length > 0) {
+    // RN01: pedido barrado por dados incompletos não conta no limite
     return res.status(400).json({
       ok: false,
       erro: 'Verifique os campos obrigatórios antes de enviar.',
@@ -97,7 +101,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const db = getAdminFirestore();
 
-    // Resolver UID a partir do slug público
+    // Resolver UID a partir do slug público (RT-SLUG)
     let uidArtesao = uidBody;
     if (slug) {
       const slugSnap = await db.collection('slugs').doc(slug).get();
@@ -111,6 +115,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(404).json({ ok: false, erro: 'Ateliê não encontrado.' });
     }
 
+    // RN01: fuso America/Bahia
     const mesAtual = obterMesReferenciaBahia();
     const artesaoRef = db.collection('artesaos').doc(uidArtesao);
     const perfilPublicoRef = db.collection('perfisPublicos').doc(uidArtesao);
@@ -141,6 +146,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           ? Number(artesao.uso || 0)
           : 0;
 
+      // RN01 & RN06
       const checagem = verificarLimitePlano(plano, usoNoMes);
       if (!checagem.permitido) {
         tx.update(artesaoRef, {
@@ -156,7 +162,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return {
           status: 429 as const,
           codigoErro: 'LIMITE_PLANO_ATINGIDO',
-          erro: 'Este ateliê atingiu o limite mensal de pedidos do plano atual.',
+          erro: MENSAGEM_LIMITE_PUBLICO,
         };
       }
 
@@ -185,6 +191,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       tx.update(perfilPublicoRef, {
         aceitandoPedidos: aindaAceitando,
+        mesContagem: mesAtual,
+        pedidosNoMes: novoUso,
+        ultimoPedidoId: pedidoRef.id,
         atualizadoEm: FieldValue.serverTimestamp(),
       });
 
@@ -192,11 +201,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         uidArtesao,
         codigo: codigoPedido,
         clienteNome,
-        clienteEmail,
-        clienteWhatsApp,
+        contatoTipo,
+        contatoValor: checkContato.valorLimpo,
         categoria,
         titulo,
         descricao,
+        cor,
+        tamanho,
         medidas,
         orcamentoClienteDesejado,
         prazoDesejadoTexto,
@@ -206,6 +217,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         consentimentoVersao: '1.0',
         prazoEstimadoDias: null,
         dataEntregaPrevista: null,
+        orcamentoEnviadoEm: null,
         notasInternas: '',
         orcamentoAtual: null,
         totalImagens: validacaoImagens.itens.length,
@@ -238,8 +250,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         pedidoId: pedidoRef.id,
         codigo: codigoPedido,
         aceitandoPedidos: aindaAceitando,
-        emailArtesao: String(artesao.email || ''),
-        nomeAtelie: String(artesao.nomeAtelie || perfil.nomeAtelie || 'Ateliê'),
       };
     });
 

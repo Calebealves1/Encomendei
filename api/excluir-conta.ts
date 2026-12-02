@@ -42,8 +42,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       await pedidoDoc.ref.delete();
     }
 
-    // 2. Apagar registro mensal de uso
+    // 2. Apagar registro mensal de uso e modelos de materiais
     await apagarSubcolecaoEmLotes(db, artesaoRef.collection('uso'));
+    await apagarSubcolecaoEmLotes(db, artesaoRef.collection('modelosMateriais'));
 
     // 3. Apagar perfil privado
     if (artesaoSnap.exists) {

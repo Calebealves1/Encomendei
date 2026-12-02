@@ -67,8 +67,16 @@ service cloud.firestore {
     }
 
     function podeReceberPedidoNoMes(perfil) {
-      return (perfilPlano(perfil) in ['premium', 'atelie', 'mestre'])
+      return perfilPlano(perfil) != 'gratuito'
         || perfilUsoAtualMes(perfil) < 10;
+    }
+
+    function isValidContatoTipo(tipo) {
+      return tipo is string && tipo.size() <= 20 && tipo in ['telefone', 'email', 'rede_social'];
+    }
+
+    function isValidContatoValor(valor) {
+      return valor is string && valor.size() >= 3 && valor.size() <= 120;
     }
 
     // ---------------------------------------------------------
@@ -100,10 +108,21 @@ service cloud.firestore {
         && (!('margemPadrao' in data) || (data.margemPadrao is number && data.margemPadrao >= 0 && data.margemPadrao <= 300))
         && (!('taxaPlataformaPadrao' in data) || (data.taxaPlataformaPadrao is number && data.taxaPlataformaPadrao >= 0 && data.taxaPlataformaPadrao <= 50))
         && (!('percentualIndiretoPadrao' in data) || (data.percentualIndiretoPadrao is number && data.percentualIndiretoPadrao >= 0 && data.percentualIndiretoPadrao <= 100))
-        && data.plano is string && data.plano.size() <= 20 && data.plano in ['gratuito', 'premium', 'atelie', 'mestre']
+        && data.plano is string && data.plano.size() >= 1 && data.plano.size() <= 20
         && data.aceitandoPedidos is bool
         && data.uso is number && data.uso >= 0 && data.uso <= 1000000
         && isValidMes(data.mesReferencia)
+        && data.criadoEm is timestamp
+        && data.atualizadoEm is timestamp;
+    }
+
+    function isValidModeloMaterial(data, uid) {
+      return data.keys().hasAll(['uid', 'nome', 'itens', 'criadoEm', 'atualizadoEm'])
+        && data.keys().hasOnly(['uid', 'nome', 'itens', 'criadoEm', 'atualizadoEm'])
+        && data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid == uid
+        && data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 60
+        && data.itens is list && data.itens.size() >= 1 && data.itens.size() <= 30
+        && data.itens[0] is map
         && data.criadoEm is timestamp
         && data.atualizadoEm is timestamp;
     }
@@ -130,7 +149,7 @@ service cloud.firestore {
         && data.prazoMedioDias is number && data.prazoMedioDias >= 1 && data.prazoMedioDias <= 365
         && data.aceitandoPedidos is bool
         && data.ativo is bool
-        && (!('plano' in data) || (data.plano is string && data.plano.size() <= 20 && data.plano in ['gratuito', 'premium', 'atelie', 'mestre']))
+        && (!('plano' in data) || (data.plano is string && data.plano.size() >= 1 && data.plano.size() <= 20))
         && (!('mesContagem' in data) || isValidMes(data.mesContagem))
         && (!('pedidosNoMes' in data) || (data.pedidosNoMes is number && data.pedidosNoMes >= 0 && data.pedidosNoMes <= 1000000))
         && (!('ultimoPedidoId' in data) || (data.ultimoPedidoId is string && data.ultimoPedidoId.size() <= 128))
@@ -207,12 +226,13 @@ service cloud.firestore {
 
     function isValidPedidoCreate(data, uid) {
       return data.keys().hasAll([
-          'uidArtesao', 'codigo', 'clienteNome', 'clienteEmail', 'categoria',
+          'uidArtesao', 'codigo', 'clienteNome', 'contatoTipo', 'contatoValor', 'categoria',
           'titulo', 'descricao', 'status', 'consentimentoLgpd', 'consentimentoEm',
           'consentimentoVersao', 'totalImagens', 'criadoEm', 'atualizadoEm'
         ])
         && data.keys().hasOnly([
-          'uidArtesao', 'codigo', 'clienteNome', 'clienteEmail', 'clienteWhatsApp',
+          'uidArtesao', 'codigo', 'clienteNome', 'contatoTipo', 'contatoValor',
+          'clienteEmail', 'clienteWhatsApp',
           'categoria', 'titulo', 'descricao', 'cor', 'tamanho', 'medidas',
           'orcamentoClienteDesejado', 'prazoDesejadoTexto', 'status', 'consentimentoLgpd',
           'consentimentoEm', 'consentimentoVersao', 'prazoEstimadoDias', 'dataEntregaPrevista',
@@ -222,7 +242,9 @@ service cloud.firestore {
         && data.uidArtesao is string && data.uidArtesao.size() >= 1 && data.uidArtesao.size() <= 128 && data.uidArtesao == uid
         && data.codigo is string && data.codigo.size() >= 4 && data.codigo.size() <= 32
         && data.clienteNome is string && data.clienteNome.size() >= 2 && data.clienteNome.size() <= 100
-        && data.clienteEmail is string && data.clienteEmail.size() >= 3 && data.clienteEmail.size() <= 120
+        && isValidContatoTipo(data.contatoTipo)
+        && isValidContatoValor(data.contatoValor)
+        && (!('clienteEmail' in data) || (data.clienteEmail is string && data.clienteEmail.size() <= 120))
         && (!('clienteWhatsApp' in data) || (data.clienteWhatsApp is string && data.clienteWhatsApp.size() <= 30))
         && data.categoria is string && data.categoria.size() >= 2 && data.categoria.size() <= 60
         && data.titulo is string && data.titulo.size() >= 3 && data.titulo.size() <= 120
@@ -245,7 +267,7 @@ service cloud.firestore {
         && (!('notasInternas' in data) || (data.notasInternas is string && data.notasInternas.size() <= 1000))
         && (!('orcamentoAtual' in data) || data.orcamentoAtual == null)
         && (!('encerradoEm' in data) || data.encerradoEm == null)
-        && data.totalImagens is number && data.totalImagens >= 0 && data.totalImagens <= 5
+        && data.totalImagens is number && data.totalImagens >= 0 && data.totalImagens <= 3
         && data.criadoEm == request.time
         && data.atualizadoEm == request.time;
     }
@@ -262,12 +284,17 @@ service cloud.firestore {
 
     function isValidPedidoUpdateShape(data, uid) {
       return data.keys().hasAll([
-          'uidArtesao', 'codigo', 'clienteNome', 'clienteEmail', 'categoria',
+          'uidArtesao', 'codigo', 'clienteNome', 'categoria',
           'titulo', 'descricao', 'status', 'consentimentoLgpd', 'consentimentoEm',
           'consentimentoVersao', 'totalImagens', 'criadoEm', 'atualizadoEm'
         ])
+        && (
+          ('contatoTipo' in data && 'contatoValor' in data && isValidContatoTipo(data.contatoTipo) && isValidContatoValor(data.contatoValor))
+          || ('clienteEmail' in data && data.clienteEmail is string && data.clienteEmail.size() >= 3 && data.clienteEmail.size() <= 120)
+        )
         && data.keys().hasOnly([
-          'uidArtesao', 'codigo', 'clienteNome', 'clienteEmail', 'clienteWhatsApp',
+          'uidArtesao', 'codigo', 'clienteNome', 'contatoTipo', 'contatoValor',
+          'clienteEmail', 'clienteWhatsApp',
           'categoria', 'titulo', 'descricao', 'cor', 'tamanho', 'medidas',
           'orcamentoClienteDesejado', 'prazoDesejadoTexto', 'status', 'consentimentoLgpd',
           'consentimentoEm', 'consentimentoVersao', 'prazoEstimadoDias', 'dataEntregaPrevista',
@@ -365,7 +392,7 @@ service cloud.firestore {
     }
 
     // Perfis Públicos (sem PII): leitura pública, edição pelo dono sem alterar plano/aceitandoPedidos,
-    // além de incremento atômico sincronizado na criação de um pedido válido.
+    // personalização de cor restrita ao Plano Premium, além de incremento atômico sincronizado na criação de pedido.
     match /perfisPublicos/{uid} {
       allow get: if isValidId(uid) && (resource == null || resource.data.ativo == true || (isSignedIn() && request.auth.uid == uid));
       allow list: if resource.data.ativo == true || (isSignedIn() && resource.data.uid == request.auth.uid);
@@ -373,6 +400,7 @@ service cloud.firestore {
         && isVerifiedOwner(uid)
         && isValidPerfilPublico(incoming(), uid)
         && incoming().aceitandoPedidos == true
+        && incoming().corDestaque == '#2D254E'
         && (!('plano' in incoming()) || incoming().plano == 'gratuito')
         && (!('pedidosNoMes' in incoming()) || incoming().pedidosNoMes == 0)
         && incoming().criadoEm == request.time
@@ -383,25 +411,39 @@ service cloud.firestore {
         && isValidPerfilPublico(incoming(), uid)
         && incoming().uid == existing().uid
         && incoming().criadoEm == existing().criadoEm
-        && incoming().aceitandoPedidos == existing().aceitandoPedidos
         && ((!('plano' in existing()) && !('plano' in incoming())) || (('plano' in existing()) && ('plano' in incoming()) && incoming().plano == existing().plano))
         && incoming().atualizadoEm == request.time
         && (
           (
             isVerifiedOwner(uid)
+            && incoming().aceitandoPedidos == existing().aceitandoPedidos
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'slug', 'nomeAtelie', 'especialidade', 'cidadeUf', 'bio', 'fotoBase64',
               'prazoMedioDias', 'ativo', 'corDestaque', 'categorias', 'atualizadoEm'
             ])
             && existsAfter(/databases/$(database)/documents/slugs/$(incoming().slug))
             && getAfter(/databases/$(database)/documents/slugs/$(incoming().slug)).data.uid == uid
+            && (
+              incoming().corDestaque == '#2D254E'
+              || incoming().corDestaque == existing().corDestaque
+              || (exists(/databases/$(database)/documents/artesaos/$(uid))
+                  && get(/databases/$(database)/documents/artesaos/$(uid)).data.plano != 'gratuito')
+            )
           )
           || (
             incoming().slug == existing().slug
             && incoming().ativo == existing().ativo
             && podeReceberPedidoNoMes(existing())
+            && (
+              incoming().aceitandoPedidos == existing().aceitandoPedidos
+              || (
+                existing().aceitandoPedidos == false
+                && (!('mesContagem' in existing()) || existing().mesContagem != currentBahiaMes())
+                && incoming().aceitandoPedidos == true
+              )
+            )
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'mesContagem', 'pedidosNoMes', 'ultimoPedidoId', 'atualizadoEm'
+              'mesContagem', 'pedidosNoMes', 'ultimoPedidoId', 'aceitandoPedidos', 'atualizadoEm'
             ])
             && incoming().mesContagem == currentBahiaMes()
             && incoming().pedidosNoMes == perfilUsoAtualMes(existing()) + 1
@@ -415,7 +457,7 @@ service cloud.firestore {
 
       match /portfolio/{itemId} {
         allow get: if isValidId(uid) && isValidId(itemId);
-        allow list: if resource.data.uid == uid;
+        allow list: if (isSignedIn() && request.auth.uid == uid) || resource.data.uid == uid;
         allow create: if isValidId(uid)
           && isValidId(itemId)
           && isVerifiedOwner(uid)
@@ -456,17 +498,40 @@ service cloud.firestore {
         && incoming().uid == existing().uid
         && incoming().criadoEm == existing().criadoEm
         && incoming().atualizadoEm == request.time
-        // Campos protegidos que o artesão NÃO pode alterar pelo cliente:
         && incoming().plano == existing().plano
         && incoming().aceitandoPedidos == existing().aceitandoPedidos
         && incoming().uso == existing().uso
         && incoming().mesReferencia == existing().mesReferencia
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'nomeAtelie', 'nomeResponsavel', 'email', 'telefone', 'cidadeUf',
-          'especialidade', 'bio', 'slug', 'valorHoraPadrao', 'margemPadrao',
-          'taxaPlataformaPadrao', 'percentualIndiretoPadrao', 'atualizadoEm'
+          'especialidade', 'bio', 'slug', 'valorHoraPadrao', 'margemPadrao', 'atualizadoEm'
         ]);
       allow delete: if isValidId(uid) && isVerifiedOwner(uid);
+
+      // Modelos de materiais reutilizáveis (exclusivo Plano Premium)
+      match /modelosMateriais/{modeloId} {
+        allow get: if isValidId(uid) && isValidId(modeloId) && isSignedIn() && request.auth.uid == uid;
+        allow list: if isSignedIn() && request.auth.uid == uid;
+        allow create: if isValidId(uid)
+          && isValidId(modeloId)
+          && isVerifiedOwner(uid)
+          && isValidModeloMaterial(incoming(), uid)
+          && incoming().criadoEm == request.time
+          && incoming().atualizadoEm == request.time
+          && exists(/databases/$(database)/documents/artesaos/$(uid))
+          && get(/databases/$(database)/documents/artesaos/$(uid)).data.plano != 'gratuito';
+        allow update: if isValidId(uid)
+          && isValidId(modeloId)
+          && isVerifiedOwner(uid)
+          && isValidModeloMaterial(incoming(), uid)
+          && incoming().uid == existing().uid
+          && incoming().criadoEm == existing().criadoEm
+          && incoming().atualizadoEm == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['nome', 'itens', 'atualizadoEm'])
+          && exists(/databases/$(database)/documents/artesaos/$(uid))
+          && get(/databases/$(database)/documents/artesaos/$(uid)).data.plano != 'gratuito';
+        allow delete: if isValidId(uid) && isValidId(modeloId) && isVerifiedOwner(uid);
+      }
 
       // Uso mensal: somente leitura pelo dono (exclusão permitida apenas durante encerramento da conta)
       match /uso/{mesId} {
@@ -493,7 +558,12 @@ service cloud.firestore {
             (
               !('pedidoOrigemId' in incoming())
               && get(/databases/$(database)/documents/perfisPublicos/$(uid)).data.ativo == true
-              && get(/databases/$(database)/documents/perfisPublicos/$(uid)).data.aceitandoPedidos == true
+              && (
+                get(/databases/$(database)/documents/perfisPublicos/$(uid)).data.aceitandoPedidos == true
+                || !('mesContagem' in get(/databases/$(database)/documents/perfisPublicos/$(uid)).data)
+                || get(/databases/$(database)/documents/perfisPublicos/$(uid)).data.mesContagem != currentBahiaMes()
+                || perfilPlano(get(/databases/$(database)/documents/perfisPublicos/$(uid)).data) != 'gratuito'
+              )
             )
             || (
               isVerifiedOwner(uid)
@@ -524,7 +594,9 @@ service cloud.firestore {
             (
               !isTerminalStatus(existing().status)
               && incoming().clienteNome == existing().clienteNome
-              && incoming().clienteEmail == existing().clienteEmail
+              && (!('contatoTipo' in existing()) || incoming().contatoTipo == existing().contatoTipo)
+              && (!('contatoValor' in existing()) || incoming().contatoValor == existing().contatoValor)
+              && (!('clienteEmail' in existing()) || incoming().clienteEmail == existing().clienteEmail)
               && incoming().totalImagens == existing().totalImagens
               && (
                 // Ação 1: Mudança de status no Kanban (RN04/RN07/RN08)
@@ -558,12 +630,12 @@ service cloud.firestore {
                     )
                   )
                 )
-                // Ação 2: Atualização apenas de observações e prazo (REQ04)
+                // Ação 2: Atualização apenas de observações e prazo
                 || (
                   incoming().status == existing().status
                   && incoming().diff(existing()).affectedKeys().hasOnly(['notasInternas', 'prazoDesejadoTexto', 'prazoEstimadoDias', 'dataEntregaPrevista', 'atualizadoEm'])
                 )
-                // Ação 3: Salvar versão de preço (RN10: permitido somente em Novo, Orçamento Enviado ou Sem retorno; não muda status)
+                // Ação 3: Salvar versão de preço (RN10: permitido somente em Novo, Orçamento Enviado ou Sem retorno)
                 || (
                   isPriceEditableStatus(existing().status)
                   && incoming().status == existing().status
@@ -581,18 +653,19 @@ service cloud.firestore {
                 )
               )
             )
-            // Ação 4: Expurgo LGPD após 12 meses de encerramento
+            // Ação 4: Expurgo LGPD após 12 meses de encerramento (RT-EXPURGO)
             || (
               isTerminalStatus(existing().status)
               && existing().encerradoEm is timestamp
               && request.time >= existing().encerradoEm + duration.value(365, 'd')
               && incoming().clienteNome == 'Dados expurgados (LGPD)'
-              && incoming().clienteEmail == 'expurgado@lgpd.local'
-              && incoming().clienteWhatsApp == ''
+              && (!('contatoValor' in incoming()) || incoming().contatoValor == 'expurgado@lgpd.local')
+              && (!('clienteEmail' in incoming()) || incoming().clienteEmail == 'expurgado@lgpd.local')
+              && (!('clienteWhatsApp' in incoming()) || incoming().clienteWhatsApp == '')
               && incoming().notasInternas == ''
               && incoming().totalImagens == 0
               && incoming().diff(existing()).affectedKeys().hasOnly([
-                'clienteNome', 'clienteEmail', 'clienteWhatsApp', 'notasInternas', 'totalImagens', 'atualizadoEm'
+                'clienteNome', 'contatoValor', 'clienteEmail', 'clienteWhatsApp', 'notasInternas', 'totalImagens', 'atualizadoEm'
               ])
             )
           );

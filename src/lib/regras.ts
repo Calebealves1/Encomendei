@@ -1,4 +1,4 @@
-export type PlanoId = 'gratuito' | 'premium' | 'atelie' | 'mestre';
+export type PlanoId = 'gratuito' | 'premium';
 
 export type StatusPedido =
   | 'Novo'
@@ -11,15 +11,19 @@ export type StatusPedido =
   | 'Recusado'
   | 'Cancelado';
 
+export type TipoContatoCliente = 'telefone' | 'email' | 'rede_social';
+
 export type CorDestaque = '#D065D6' | '#94D665' | '#728168' | '#2D254E';
 
 export const DIAS_VALIDADE_ORCAMENTO = 7;
 export const LIMITE_PEDIDOS_FREE = 10;
+export const PRECO_PREMIUM_MENSAL = 19;
 export const MENSAGEM_TRANSICAO_BLOQUEADA = 'Esta mudança de status não é permitida';
 export const MENSAGEM_LIMITE_PUBLICO = 'Este artesão não está recebendo novos pedidos no momento';
+export const AVISO_CONTROLE_MANUAL = 'Controle manual • o sistema não envia mensagens';
 
 export interface PlanoConfigItem {
-  id: 'gratuito' | 'premium';
+  id: PlanoId;
   nome: string;
   subtitulo: string;
   limitePedidosMes: number | null;
@@ -27,60 +31,73 @@ export interface PlanoConfigItem {
   recursos: string[];
 }
 
-export const PLANOS: Record<'gratuito' | 'premium', PlanoConfigItem> = {
+export const PLANOS: Record<PlanoId, PlanoConfigItem> = {
   gratuito: {
     id: 'gratuito',
     nome: 'Free',
-    subtitulo: 'Para MEIs e artesãos iniciando pedidos sob medida',
+    subtitulo: 'Para MEIs e artesãos iniciando encomendas sob medida',
     limitePedidosMes: LIMITE_PEDIDOS_FREE,
     precoMensal: 0,
     recursos: [
-      'Até 10 pedidos registrados por mês',
-      'Zero comissão sobre vendas',
+      'Até 10 pedidos por mês',
       'Página pública com portfólio e formulário LGPD',
-      'Painel Kanban completo e calculadora de preço',
+      'Painel Kanban e calculadora de preço',
+      'Zero comissão sobre vendas',
     ],
   },
   premium: {
     id: 'premium',
     nome: 'Premium',
-    subtitulo: 'Para ateliês com volume contínuo de encomendas',
+    subtitulo: 'Para ateliês com volume contínuo e gestão avançada',
     limitePedidosMes: null,
-    precoMensal: 49,
+    precoMensal: PRECO_PREMIUM_MENSAL,
     recursos: [
-      'Pedidos mensais ilimitados',
-      'Zero comissão sobre vendas (apenas assinatura)',
-      'Versionamento de preço e validade automática de 7 dias',
-      'Expurgo automatizado LGPD e histórico completo',
+      'Pedidos ilimitados por mês',
+      'Personalização da cor da página pública',
+      'Calculadora avançada com modelos de materiais',
+      'Relatórios de desempenho e taxa de aprovação',
+      'Zero comissão sobre vendas',
     ],
   },
 };
 
-export function obterPlanoConfig(plano: PlanoId | string | undefined): PlanoConfigItem {
-  if (plano === 'premium' || plano === 'atelie' || plano === 'mestre') {
-    return PLANOS.premium;
+/**
+ * Normaliza planos salvos anteriormente em documentos antigos de forma tolerante.
+ */
+export function normalizarPlano(plano?: string | null): PlanoId {
+  if (!plano || plano === 'gratuito') {
+    return 'gratuito';
   }
-  return PLANOS.gratuito;
+  return 'premium';
 }
 
-export const STATUS_KANBAN_ATIVOS: StatusPedido[] = [
+export function obterPlanoConfig(plano?: string | null): PlanoConfigItem {
+  return PLANOS[normalizarPlano(plano)];
+}
+
+/**
+ * Ordem oficial das 7 colunas do quadro Kanban principal.
+ */
+export const STATUS_KANBAN_PRINCIPAIS: StatusPedido[] = [
   'Novo',
   'Orçamento Enviado',
   'Sem retorno',
   'Aprovado',
   'Em Produção',
   'Pronto',
+  'Entregue',
 ];
 
-export const STATUS_TERMINAIS: StatusPedido[] = [
-  'Entregue',
-  'Recusado',
-  'Cancelado',
-];
+/**
+ * Pedidos encerrados exibidos na seção Arquivados.
+ */
+export const STATUS_ARQUIVADOS: StatusPedido[] = ['Recusado', 'Cancelado'];
+
+export const STATUS_TERMINAIS: StatusPedido[] = ['Entregue', 'Recusado', 'Cancelado'];
 
 export const TODOS_STATUS: StatusPedido[] = [
-  ...STATUS_KANBAN_ATIVOS,
-  ...STATUS_TERMINAIS,
+  ...STATUS_KANBAN_PRINCIPAIS,
+  ...STATUS_ARQUIVADOS,
 ];
 
 /**
@@ -96,7 +113,7 @@ export function normalizarStatusLegado(status: string | undefined): StatusPedido
 }
 
 /**
- * Tabela oficial de transições permitidas entre estados.
+ * RN04 — Tabela oficial de transições permitidas entre estados.
  * Deve permanecer sincronizada com firestore.rules.
  */
 export const TRANSICOES_RN04: Record<StatusPedido, StatusPedido[]> = {
@@ -112,7 +129,7 @@ export const TRANSICOES_RN04: Record<StatusPedido, StatusPedido[]> = {
 };
 
 /**
- * Transições manuais disponíveis para o artesão mover no card/menu.
+ * RN03 / RN04 / RN07 — Transições manuais disponíveis para o artesão no card/menu.
  * ("Sem retorno" entra automaticamente após 7 dias sem resposta.)
  */
 export function obterTransicoesManuais(statusAtual: StatusPedido): StatusPedido[] {
@@ -188,15 +205,35 @@ export function obterMesReferenciaBahia(data: Date = new Date()): string {
   });
   const partes = formatador.formatToParts(data);
   const ano = partes.find((p) => p.type === 'year')?.value ?? String(data.getUTCFullYear());
-  const mes = partes.find((p) => p.type === 'month')?.value ?? String(data.getUTCMonth() + 1).padStart(2, '0');
+  const mes =
+    partes.find((p) => p.type === 'month')?.value ??
+    String(data.getUTCMonth() + 1).padStart(2, '0');
   return `${ano}-${mes}`;
+}
+
+/**
+ * RN01 — Conta todos os pedidos registrados no mês de referência (status "Novo" ou posterior),
+ * incluindo Recusado, Sem retorno e Cancelado.
+ */
+export function contarPedidosRegistradosNoMes(
+  pedidos: Array<{ status?: string; criadoEm?: unknown }>,
+  mesReferencia: string = obterMesReferenciaBahia()
+): number {
+  return pedidos.filter((p) => {
+    const ms = extrairTimestampMs(p.criadoEm);
+    if (!ms) return false;
+    const mesPedido = obterMesReferenciaBahia(new Date(ms));
+    if (mesPedido !== mesReferencia) return false;
+    const st = normalizarStatusLegado(p.status);
+    return (TODOS_STATUS as readonly string[]).includes(st);
+  }).length;
 }
 
 /**
  * RN01 & RN06 — Verifica se o artesão ainda possui cota mensal disponível.
  */
 export function verificarLimitePlano(
-  plano: PlanoId | string | undefined,
+  plano: string | null | undefined,
   usoAtual: number
 ): {
   permitido: boolean;
@@ -223,7 +260,83 @@ export function verificarLimitePlano(
 }
 
 /**
- * RN02 — Validação e normalização de slug público.
+ * RN01 & RN06 — Resolve a disponibilidade mensal no fuso America/Bahia,
+ * ignorando travas residuais de aceitandoPedidos de meses anteriores na virada do mês
+ * ou em contas Premium.
+ */
+export function resolverDisponibilidadeMensal(params: {
+  plano?: string | null;
+  usoNoMes?: number;
+  aceitandoPedidos?: boolean;
+  mesArmazenado?: string | null;
+  mesAtual?: string;
+}): {
+  mesAtual: string;
+  usoEfetivoMes: number;
+  permitido: boolean;
+  atingiuLimite: boolean;
+  limite: number | null;
+  restante: number | null;
+  pausadoManualmente: boolean;
+} {
+  const mesAtual = params.mesAtual ?? obterMesReferenciaBahia();
+  const planoNormalizado = normalizarPlano(params.plano);
+  const mesmoMes = !params.mesArmazenado || params.mesArmazenado === mesAtual;
+  const usoEfetivoMes = Math.max(0, Number(params.usoNoMes) || 0);
+  const checagem = verificarLimitePlano(planoNormalizado, usoEfetivoMes);
+
+  if (planoNormalizado === 'premium') {
+    return {
+      mesAtual,
+      usoEfetivoMes,
+      permitido: true,
+      atingiuLimite: false,
+      limite: null,
+      restante: null,
+      pausadoManualmente: false,
+    };
+  }
+
+  // Se aceitandoPedidos ficou false em mês anterior, a virada do mês em America/Bahia zera a trava
+  const bloqueioMesAtual = params.aceitandoPedidos === false && mesmoMes;
+  const atingiuLimite = checagem.atingiuLimite || bloqueioMesAtual;
+
+  return {
+    mesAtual,
+    usoEfetivoMes,
+    permitido: !atingiuLimite,
+    atingiuLimite,
+    limite: checagem.limite,
+    restante: atingiuLimite ? 0 : checagem.restante,
+    pausadoManualmente: bloqueioMesAtual && !checagem.atingiuLimite,
+  };
+}
+
+/**
+ * Identifica pedidos recém-chegados em "Novo" em relação à última visualização do artesão.
+ */
+export function identificarPedidosNovosRecentes<
+  T extends { id: string; status?: string; criadoEm?: unknown },
+>(
+  pedidos: T[],
+  ultimoVistoMs: number | null,
+  agoraMs: number = Date.now()
+): T[] {
+  const cortePadrao24h = agoraMs - 24 * 60 * 60 * 1000;
+  const referenciaMs = ultimoVistoMs !== null && Number.isFinite(ultimoVistoMs)
+    ? ultimoVistoMs
+    : cortePadrao24h;
+
+  return pedidos.filter((p) => {
+    if (normalizarStatusLegado(p.status) !== 'Novo') return false;
+    const criadoMs = extrairTimestampMs(p.criadoEm);
+    if (!criadoMs) return false;
+    return criadoMs > referenciaMs;
+  });
+}
+
+/**
+ * RT-SLUG — Validação e normalização de slug público (/a/:slug).
  */
 export const SLUGS_RESERVADOS = [
   'login',
@@ -269,7 +382,108 @@ export function validarSlug(slug: string): { valido: boolean; erro?: string } {
 }
 
 /**
- * Consentimento LGPD explícito.
+ * Validação de contato único no formulário público (Telefone/WhatsApp, E-mail ou Rede social).
+ */
+export const TIPOS_CONTATO_CLIENTE: { id: TipoContatoCliente; label: string; placeholder: string }[] = [
+  {
+    id: 'telefone',
+    label: 'Telefone / WhatsApp',
+    placeholder: '(71) 99999-0000',
+  },
+  {
+    id: 'email',
+    label: 'E-mail',
+    placeholder: 'nome@exemplo.com.br',
+  },
+  {
+    id: 'rede_social',
+    label: 'Rede social',
+    placeholder: '@seuusuario ou https://instagram.com/seuusuario',
+  },
+];
+
+export function formatarLabelTipoContato(tipo?: TipoContatoCliente | string): string {
+  if (tipo === 'telefone') return 'Telefone / WhatsApp';
+  if (tipo === 'email') return 'E-mail';
+  if (tipo === 'rede_social') return 'Rede social';
+  return 'Contato';
+}
+
+export function validarContatoCliente(
+  tipo: unknown,
+  valorBruto: unknown
+): { valido: boolean; valorLimpo: string; erro?: string } {
+  if (tipo !== 'telefone' && tipo !== 'email' && tipo !== 'rede_social') {
+    return { valido: false, valorLimpo: '', erro: 'Selecione um tipo de contato válido.' };
+  }
+  const valor = typeof valorBruto === 'string' ? valorBruto.trim().slice(0, 120) : '';
+  if (!valor) {
+    return { valido: false, valorLimpo: '', erro: 'Informe o contato para resposta do ateliê.' };
+  }
+
+  if (tipo === 'email') {
+    const emailLimpo = valor.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailLimpo) || emailLimpo.length > 120) {
+      return { valido: false, valorLimpo: emailLimpo, erro: 'Informe um e-mail válido.' };
+    }
+    return { valido: true, valorLimpo: emailLimpo };
+  }
+
+  if (tipo === 'telefone') {
+    const digitos = valor.replace(/\D/g, '');
+    if (digitos.length < 10 || digitos.length > 11) {
+      return {
+        valido: false,
+        valorLimpo: valor,
+        erro: 'Informe um telefone com DDD (10 ou 11 dígitos).',
+      };
+    }
+    return { valido: true, valorLimpo: valor };
+  }
+
+  // rede_social: @usuario ou link sem espaços
+  const ehArroba = /^@[a-zA-Z0-9._-]{2,60}$/.test(valor);
+  const ehLink = /^(https?:\/\/)?[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/\S*)?$/.test(valor);
+  if ((!ehArroba && !ehLink) || /\s/.test(valor) || valor.length < 3 || valor.length > 120) {
+    return {
+      valido: false,
+      valorLimpo: valor,
+      erro: 'Informe um @usuario (ex.: @atelie) ou link válido sem espaços.',
+    };
+  }
+  return { valido: true, valorLimpo: valor };
+}
+
+export function formatarContatoPedido(pedido: {
+  contatoTipo?: TipoContatoCliente;
+  contatoValor?: string;
+  clienteEmail?: string;
+  clienteWhatsApp?: string;
+}): { rotulo: string; valor: string; secundario?: string } {
+  if (pedido.contatoValor) {
+    return {
+      rotulo: formatarLabelTipoContato(pedido.contatoTipo),
+      valor: pedido.contatoValor,
+    };
+  }
+  if (pedido.clienteEmail) {
+    return {
+      rotulo: 'E-mail',
+      valor: pedido.clienteEmail,
+      secundario: pedido.clienteWhatsApp ? `Telefone / WhatsApp: ${pedido.clienteWhatsApp}` : undefined,
+    };
+  }
+  if (pedido.clienteWhatsApp) {
+    return {
+      rotulo: 'Telefone / WhatsApp',
+      valor: pedido.clienteWhatsApp,
+    };
+  }
+  return { rotulo: 'Contato', valor: 'Não informado' };
+}
+
+/**
+ * RT-LGPD — Consentimento LGPD explícito obrigatório.
  */
 export function validarConsentimentoLgpd(consentimento: unknown): boolean {
   return consentimento === true;
@@ -383,10 +597,10 @@ export function calcularOrcamentoArtesanal(input: CalculadoraInput): Calculadora
 }
 
 /**
- * RN09 — Validação de imagens (Opção B sem Storage: base64 comprimido <= 500KB).
+ * RT-IMAGENS — Validação de imagens (Opção B sem Storage: até 3 imagens JPG/PNG/WEBP, base64 comprimido <= 500 KB).
  */
 export const TIPOS_IMAGEM_PERMITIDOS = ['image/jpeg', 'image/png', 'image/webp'] as const;
-export const MAX_IMAGENS_POR_PEDIDO = 5;
+export const MAX_IMAGENS_POR_PEDIDO = 3;
 export const MAX_TAMANHO_IMAGEM_BYTES = 500 * 1024; // 500 KB após compressão no navegador
 export const MAX_TAMANHO_ARQUIVO_ORIGINAL_BYTES = 8 * 1024 * 1024; // 8 MB antes da compressão
 
@@ -454,9 +668,10 @@ export function validarListaImagensPedido(imagens: unknown): {
         itens: [],
       };
     }
-    const nome = typeof item.nome === 'string' && item.nome.trim().length > 0
-      ? item.nome.trim().slice(0, 120)
-      : `referencia-${i + 1}.jpg`;
+    const nome =
+      typeof item.nome === 'string' && item.nome.trim().length > 0
+        ? item.nome.trim().slice(0, 120)
+        : `referencia-${i + 1}.jpg`;
     validados.push({
       nome,
       mimeType,
@@ -469,7 +684,7 @@ export function validarListaImagensPedido(imagens: unknown): {
 }
 
 /**
- * RN10 — Elegibilidade para expurgo LGPD (12 meses após encerramento).
+ * RT-EXPURGO — Elegibilidade para expurgo LGPD (12 meses após encerramento).
  */
 export function estaElegivelParaExpurgo(
   status: StatusPedido,

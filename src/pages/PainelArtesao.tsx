@@ -18,15 +18,18 @@ import {
 } from 'firebase/firestore';
 import {
   AlertCircle,
+  Archive,
   Ban,
+  BarChart3,
+  BookOpen,
   Calculator,
-  Clock,
   Copy,
   CopyPlus,
   ExternalLink,
   FolderKanban,
   ImagePlus,
   LayoutGrid,
+  Lock,
   LogOut,
   Search,
   Settings,
@@ -39,8 +42,12 @@ import { auth, db, handleFirestoreError, registrarErroFirestore, OperationType }
 import { useAuth } from '../hooks/useAuth';
 import { comprimirImagemNoNavegador } from '../lib/imagens';
 import {
+  AVISO_CONTROLE_MANUAL,
   MENSAGEM_TRANSICAO_BLOQUEADA,
+  PRECO_PREMIUM_MENSAL,
+  STATUS_KANBAN_PRINCIPAIS,
   TODOS_STATUS,
+  contarPedidosRegistradosNoMes,
   diasRestantesValidade,
   ehStatusTerminal,
   estaElegivelParaExpurgo,
@@ -48,21 +55,27 @@ import {
   extrairTimestampMs,
   formatarDataBr,
   formatarMoedaBrl,
+  identificarPedidosNovosRecentes,
   normalizarSlug,
   normalizarStatusLegado,
   obterMesReferenciaBahia,
   obterPlanoConfig,
+  obterTransicoesManuais,
   podeTransicionarStatus,
+  resolverDisponibilidadeMensal,
   validarSlug,
   verificarLimitePlano,
   type CorDestaque,
+  type ItemMaterialCalculadora,
   type StatusPedido,
+  type TipoContatoCliente,
 } from '../lib/regras';
-import type { ItemPortfolioDoc, PedidoDoc, UsoMensalDoc } from '../lib/tipos';
+import type { ItemPortfolioDoc, ModeloMaterialDoc, PedidoDoc, UsoMensalDoc } from '../lib/tipos';
 import { CalculadoraOrcamento } from '../components/CalculadoraOrcamento';
+import { GuiaTutoriaisCurtos } from '../components/GuiaTutoriaisCurtos';
 import { ModalDetalhePedido } from '../components/ModalDetalhePedido';
 
-type AbaPainel = 'pedidos' | 'semRetornoCancelados' | 'portfolio' | 'calculadora' | 'configuracoes';
+type AbaPainel = 'pedidos' | 'arquivados' | 'minhaPagina' | 'calculadora' | 'relatorios' | 'configuracoes';
 
 const CORES_PALETA: { hex: CorDestaque; nome: string }[] = [
   { hex: '#2D254E', nome: 'Ameixa Profunda' },
@@ -78,13 +91,14 @@ export function PainelArtesao() {
   const [pedidos, setPedidos] = useState<PedidoDoc[]>([]);
   const [portfolio, setPortfolio] = useState<ItemPortfolioDoc[]>([]);
   const [historicoUso, setHistoricoUso] = useState<UsoMensalDoc[]>([]);
+  const [modelosMateriais, setModelosMateriais] = useState<ModeloMaterialDoc[]>([]);
   const [buscaPedido, setBuscaPedido] = useState('');
   const [filtroStatus, setFiltroStatus] = useState<'todos' | StatusPedido>('todos');
   const [filtroPrazo, setFiltroPrazo] = useState<'todos' | 'comPrazo' | 'atrasados' | 'semPrazo'>('todos');
   const [pedidoSelecionadoId, setPedidoSelecionadoId] = useState<string | null>(null);
   const [avisoCopiaSlug, setAvisoCopiaSlug] = useState(false);
 
-  // Interações Kanban (drag & drop, bloqueio de transição, cancelamento, clonagem, Premium)
+  // Interações Kanban
   const [pedidoArrastadoId, setPedidoArrastadoId] = useState<string | null>(null);
   const [avisoKanban, setAvisoKanban] = useState<{ tipo: 'erro' | 'info'; texto: string } | null>(null);
   const [cancelamentoPendente, setCancelamentoPendente] = useState<PedidoDoc | null>(null);
@@ -93,6 +107,9 @@ export function PainelArtesao() {
   const [clonandoId, setClonandoId] = useState<string | null>(null);
   const [erroClonagem, setErroClonagem] = useState<string | null>(null);
   const [modalPremiumAberto, setModalPremiumAberto] = useState(false);
+  const [tutorialAberto, setTutorialAberto] = useState(true);
+  const [tutorialOnboardingAberto, setTutorialOnboardingAberto] = useState(false);
+  const [ultimoVistoPedidosMs, setUltimoVistoPedidosMs] = useState<number | null>(null);
   const expiradosProcessadosRef = useRef<Set<string>>(new Set());
 
   // Onboarding
@@ -100,11 +117,11 @@ export function PainelArtesao() {
   const [onbEspecialidade, setOnbEspecialidade] = useState('Cerâmica & objetos autorais');
   const [onbSlug, setOnbSlug] = useState('');
   const [onbCidade, setOnbCidade] = useState('');
-  const [onbValorHora, setOnbValorHora] = useState(55);
+  const [onbValorHora, setOnbValorHora] = useState(20);
   const [onbErro, setOnbErro] = useState<string | null>(null);
   const [onbSalvando, setOnbSalvando] = useState(false);
 
-  // Edição de Perfil Público & Portfólio
+  // Edição de Minha Página & Portfólio
   const [pubNome, setPubNome] = useState('');
   const [pubEspecialidade, setPubEspecialidade] = useState('');
   const [pubCidade, setPubCidade] = useState('');
@@ -129,16 +146,35 @@ export function PainelArtesao() {
 
   // Configurações privadas & LGPD
   const [cfgTelefone, setCfgTelefone] = useState('');
-  const [cfgValorHora, setCfgValorHora] = useState(55);
-  const [cfgMargem, setCfgMargem] = useState(35);
-  const [cfgTaxa, setCfgTaxa] = useState(4.99);
-  const [cfgIndireto, setCfgIndireto] = useState(12);
+  const [cfgValorHora, setCfgValorHora] = useState(20);
+  const [cfgMargem, setCfgMargem] = useState(25);
   const [cfgSalvando, setCfgSalvando] = useState(false);
   const [cfgMsg, setCfgMsg] = useState<string | null>(null);
   const [expurgoMsg, setExpurgoMsg] = useState<string | null>(null);
   const [executandoExpurgo, setExecutandoExpurgo] = useState(false);
   const [confirmacaoExclusao, setConfirmacaoExclusao] = useState('');
   const [excluindoConta, setExcluindoConta] = useState(false);
+
+  useEffect(() => {
+    document.title = 'Encomendei — Painel do Artesão';
+  }, []);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    try {
+      const oculto = window.localStorage.getItem(`encomendei_tutorial_oculto_${user.uid}`);
+      setTutorialAberto(oculto !== '1');
+      const vistoRaw = window.localStorage.getItem(`encomendei_ultimo_visto_${user.uid}`);
+      if (vistoRaw) {
+        const parsed = Number(vistoRaw);
+        setUltimoVistoPedidosMs(Number.isFinite(parsed) ? parsed : null);
+      } else {
+        setUltimoVistoPedidosMs(null);
+      }
+    } catch {
+      // Ignorar indisponibilidade de storage no navegador
+    }
+  }, [user?.uid]);
 
   // Sincronizar formulários com documentos carregados
   useEffect(() => {
@@ -159,14 +195,12 @@ export function PainelArtesao() {
   useEffect(() => {
     if (artesao) {
       setCfgTelefone(artesao.telefone || '');
-      setCfgValorHora(artesao.valorHoraPadrao ?? 55);
-      setCfgMargem(artesao.margemPadrao ?? 35);
-      setCfgTaxa(artesao.taxaPlataformaPadrao ?? 4.99);
-      setCfgIndireto(artesao.percentualIndiretoPadrao ?? 12);
+      setCfgValorHora(artesao.valorHoraPadrao ?? 20);
+      setCfgMargem(artesao.margemPadrao ?? 25);
     }
   }, [artesao]);
 
-  // Listeners de pedidos, portfólio e uso mensal
+  // Listeners de pedidos, portfólio, modelos de materiais e uso mensal
   useEffect(() => {
     if (!authPronto || !user || !emailVerificado || !artesao) return;
 
@@ -207,10 +241,22 @@ export function PainelArtesao() {
       (err) => handleFirestoreError(err, OperationType.LIST, pathUso)
     );
 
+    const pathModelos = `artesaos/${user.uid}/modelosMateriais`;
+    const unsubModelos = onSnapshot(
+      query(collection(db, 'artesaos', user.uid, 'modelosMateriais'), orderBy('criadoEm', 'desc')),
+      (snap) => {
+        setModelosMateriais(
+          snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ModeloMaterialDoc, 'id'>) }))
+        );
+      },
+      (err) => registrarErroFirestore(err, OperationType.LIST, pathModelos)
+    );
+
     return () => {
       unsubPedidos();
       unsubPortfolio();
       unsubUso();
+      unsubModelos();
     };
   }, [authPronto, user, emailVerificado, artesao]);
 
@@ -264,6 +310,41 @@ export function PainelArtesao() {
     [pedidos, pedidoSelecionadoId]
   );
 
+  const pedidosNovosRecentes = useMemo(
+    () => identificarPedidosNovosRecentes(pedidos, ultimoVistoPedidosMs),
+    [pedidos, ultimoVistoPedidosMs]
+  );
+
+  const idsNovosRecentes = useMemo(
+    () => new Set(pedidosNovosRecentes.map((p) => p.id)),
+    [pedidosNovosRecentes]
+  );
+
+  const alternarTutorialPainel = (aberto: boolean) => {
+    setTutorialAberto(aberto);
+    if (!user?.uid) return;
+    try {
+      if (aberto) {
+        window.localStorage.removeItem(`encomendei_tutorial_oculto_${user.uid}`);
+      } else {
+        window.localStorage.setItem(`encomendei_tutorial_oculto_${user.uid}`, '1');
+      }
+    } catch {
+      // Ignorar indisponibilidade de storage no navegador
+    }
+  };
+
+  const marcarNovosPedidosComoVistos = () => {
+    const agora = Date.now();
+    setUltimoVistoPedidosMs(agora);
+    if (!user?.uid) return;
+    try {
+      window.localStorage.setItem(`encomendei_ultimo_visto_${user.uid}`, String(agora));
+    } catch {
+      // Ignorar indisponibilidade de storage no navegador
+    }
+  };
+
   const hojeIso = useMemo(() => new Date().toISOString().split('T')[0], []);
 
   const pedidosFiltrados = useMemo(() => {
@@ -289,6 +370,54 @@ export function PainelArtesao() {
       );
     });
   }, [pedidos, buscaPedido, filtroStatus, filtroPrazo, hojeIso]);
+
+  const mesAtualBahia = obterMesReferenciaBahia();
+
+  const relatorioMes = useMemo(() => {
+    const pedidosMes = pedidos.filter((p) => {
+      const ms = extrairTimestampMs(p.criadoEm);
+      return ms ? obterMesReferenciaBahia(new Date(ms)) === mesAtualBahia : false;
+    });
+
+    const contagemPorStatus = TODOS_STATUS.reduce<Record<StatusPedido, number>>(
+      (acc, st) => {
+        acc[st] = 0;
+        return acc;
+      },
+      {} as Record<StatusPedido, number>
+    );
+
+    let valorTotalAprovado = 0;
+    let totalAprovadosOuMais = 0;
+    let totalRecusados = 0;
+
+    for (const ped of pedidosMes) {
+      const st = normalizarStatusLegado(ped.status);
+      contagemPorStatus[st] = (contagemPorStatus[st] ?? 0) + 1;
+      if (st === 'Aprovado' || st === 'Em Produção' || st === 'Pronto' || st === 'Entregue') {
+        totalAprovadosOuMais += 1;
+        const val = ped.orcamentoAtual?.precoFinal ?? ped.orcamentoAtual?.valorTotal ?? 0;
+        if (Number.isFinite(val)) {
+          valorTotalAprovado += val;
+        }
+      } else if (st === 'Recusado') {
+        totalRecusados += 1;
+      }
+    }
+
+    const baseDecididos = totalAprovadosOuMais + totalRecusados;
+    const taxaAprovacao =
+      baseDecididos > 0 ? Math.round((totalAprovadosOuMais / baseDecididos) * 100) : 0;
+
+    return {
+      totalPedidosMes: pedidosMes.length,
+      contagemPorStatus,
+      valorTotalAprovado,
+      totalAprovadosOuMais,
+      totalRecusados,
+      taxaAprovacao,
+    };
+  }, [pedidos, mesAtualBahia]);
 
   if (!authPronto) {
     return (
@@ -378,10 +507,8 @@ export function PainelArtesao() {
         especialidade: especialidadeLimpa,
         bio: '',
         slug: slugLimpo,
-        valorHoraPadrao: Math.max(0, Math.min(10000, Number(onbValorHora) || 55)),
-        margemPadrao: 35,
-        taxaPlataformaPadrao: 4.99,
-        percentualIndiretoPadrao: 12,
+        valorHoraPadrao: Math.max(0, Math.min(10000, Number(onbValorHora) || 20)),
+        margemPadrao: 25,
         plano: 'gratuito',
         aceitandoPedidos: true,
         uso: 0,
@@ -411,6 +538,12 @@ export function PainelArtesao() {
       });
 
       await batch.commit();
+      try {
+        window.localStorage.removeItem(`encomendei_tutorial_oculto_${user.uid}`);
+      } catch {
+        // Ignorar indisponibilidade de storage
+      }
+      setTutorialAberto(true);
     } catch (err) {
       const info = registrarErroFirestore(err, OperationType.WRITE, `artesaos/${user.uid}`);
       if (info.error.includes('permission-denied') || info.error.includes('Missing or insufficient permissions')) {
@@ -430,14 +563,32 @@ export function PainelArtesao() {
   if (!artesao || !perfilPublico) {
     return (
       <div className="min-h-screen bg-[#FAF9FC] flex items-center justify-center p-6">
-        <div className="max-w-lg w-full bg-white border border-[#E4DFEC] rounded-2xl p-8">
-          <p className="text-xs font-medium text-[#728168] mb-1">Configuração inicial</p>
-          <h1 className="font-display text-2xl font-semibold text-[#2D254E] mb-2">
-            Configure a página do seu ateliê
-          </h1>
-          <p className="text-sm text-[#728168] mb-6">
-            Escolha o nome e o endereço público onde seus clientes farão encomendas.
-          </p>
+        <div className="max-w-2xl w-full space-y-4">
+          {tutorialOnboardingAberto && (
+            <GuiaTutoriaisCurtos
+              onRecolher={() => setTutorialOnboardingAberto(false)}
+              titulo="Guia rápido antes de começar"
+            />
+          )}
+
+          <div className="max-w-lg mx-auto w-full bg-white border border-[#E4DFEC] rounded-2xl p-8">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <p className="text-xs font-medium text-[#728168]">Configuração inicial · Encomendei</p>
+              <button
+                type="button"
+                onClick={() => setTutorialOnboardingAberto((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#E4DFEC] text-xs font-medium text-[#2D254E] hover:bg-[#F4F2F7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                {tutorialOnboardingAberto ? 'Ocultar tutorial' : 'Reabrir tutorial'}
+              </button>
+            </div>
+            <h1 className="font-display text-2xl font-semibold text-[#2D254E] mb-2">
+              Configure a página do seu ateliê
+            </h1>
+            <p className="text-sm text-[#728168] mb-6">
+              Escolha o nome e o endereço público onde seus clientes farão encomendas.
+            </p>
 
           {onbErro && (
             <div className="mb-4 text-xs bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-lg">
@@ -537,25 +688,35 @@ export function PainelArtesao() {
               {onbSalvando ? 'Criando espaço...' : 'Criar página pública e entrar no painel'}
             </button>
           </form>
+          </div>
         </div>
       </div>
     );
   }
 
-  const mesAtualBahia = obterMesReferenciaBahia();
   const usoArmazenado = artesao.mesReferencia === mesAtualBahia ? artesao.uso : 0;
   const usoPerfilMes =
     perfilPublico.mesContagem === mesAtualBahia && typeof perfilPublico.pedidosNoMes === 'number'
       ? perfilPublico.pedidosNoMes
       : 0;
-  const pedidosMesAtualCount = pedidos.filter((p) => {
-    const ms = extrairTimestampMs(p.criadoEm);
-    return ms ? obterMesReferenciaBahia(new Date(ms)) === mesAtualBahia : false;
-  }).length;
+  const pedidosMesAtualCount = contarPedidosRegistradosNoMes(pedidos, mesAtualBahia);
   const usoExibido = Math.max(usoArmazenado, usoPerfilMes, pedidosMesAtualCount);
+  const disponibilidadeMensal = resolverDisponibilidadeMensal({
+    plano: artesao.plano,
+    usoNoMes: usoExibido,
+    aceitandoPedidos: artesao.aceitandoPedidos,
+    mesArmazenado: artesao.mesReferencia,
+    mesAtual: mesAtualBahia,
+  });
   const checagemPlano = verificarLimitePlano(artesao.plano, usoExibido);
   const planoInfo = obterPlanoConfig(artesao.plano);
-  const atingiuLimitePlano = !artesao.aceitandoPedidos || checagemPlano.atingiuLimite;
+  const ehPremium = planoInfo.id === 'premium';
+  const atingiuLimitePlano = !disponibilidadeMensal.permitido;
+
+  const textoContadorTopo =
+    checagemPlano.limite !== null
+      ? `${usoExibido} de ${checagemPlano.limite} pedidos do mês • Plano Free`
+      : `Plano Premium • ilimitado (${usoExibido} no mês)`;
 
   const executarMudancaStatus = async (
     ped: PedidoDoc,
@@ -628,9 +789,9 @@ export function PainelArtesao() {
     setErroClonagem(null);
     setAvisoKanban(null);
 
-    if (!checagemPlano.permitido) {
+    if (!disponibilidadeMensal.permitido) {
       const msgLimite =
-        'Limite mensal de 10 pedidos atingido no plano Free. Migre para o Premium para criar novos pedidos neste mês.';
+        'Limite mensal de 10 pedidos atingido no Plano Free. Migre para o Premium para criar novos pedidos neste mês.';
       setErroClonagem(msgLimite);
       setAvisoKanban({ tipo: 'erro', texto: msgLimite });
       return;
@@ -642,6 +803,11 @@ export function PainelArtesao() {
       const sufixoCodigo = Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, '0');
       const novoCodigo = `PED-${mesRef}-${sufixoCodigo}`;
 
+      const contatoTipoClonado: TipoContatoCliente =
+        origem.contatoTipo ?? (origem.clienteEmail ? 'email' : 'telefone');
+      const contatoValorClonado =
+        origem.contatoValor || origem.clienteEmail || origem.clienteWhatsApp || 'nao-informado@encomendei.local';
+
       const novoPedidoRef = doc(collection(db, 'artesaos', user.uid, 'pedidos'));
       const historicoRef = doc(
         collection(db, 'artesaos', user.uid, 'pedidos', novoPedidoRef.id, 'historico')
@@ -652,8 +818,8 @@ export function PainelArtesao() {
         uidArtesao: user.uid,
         codigo: novoCodigo,
         clienteNome: origem.clienteNome,
-        clienteEmail: origem.clienteEmail,
-        clienteWhatsApp: origem.clienteWhatsApp || '',
+        contatoTipo: contatoTipoClonado,
+        contatoValor: contatoValorClonado,
         categoria: origem.categoria,
         titulo: origem.titulo,
         descricao: origem.descricao,
@@ -686,12 +852,17 @@ export function PainelArtesao() {
         criadoEm: serverTimestamp(),
       });
 
-      batch.update(doc(db, 'perfisPublicos', user.uid), {
+      const atualizacaoPerfil: Record<string, unknown> = {
         mesContagem: mesAtualBahia,
         pedidosNoMes: usoPerfilMes + 1,
         ultimoPedidoId: novoPedidoRef.id,
         atualizadoEm: serverTimestamp(),
-      });
+      };
+      if (perfilPublico.aceitandoPedidos === false && perfilPublico.mesContagem !== mesAtualBahia) {
+        atualizacaoPerfil.aceitandoPedidos = true;
+      }
+
+      batch.update(doc(db, 'perfisPublicos', user.uid), atualizacaoPerfil);
 
       await batch.commit();
       setPedidoSelecionadoId(novoPedidoRef.id);
@@ -704,13 +875,38 @@ export function PainelArtesao() {
       const info = registrarErroFirestore(err, OperationType.CREATE, `artesaos/${user.uid}/pedidos`);
       const msgErro =
         info.error.includes('permission-denied') || info.error.includes('Missing or insufficient permissions')
-          ? 'Não foi possível criar o novo pedido: verifique se a cota mensal do plano Free ainda está disponível.'
+          ? 'Não foi possível criar o novo pedido: verifique se a cota mensal do Plano Free ainda está disponível.'
           : 'Não foi possível criar o novo pedido agora.';
       setErroClonagem(msgErro);
       setAvisoKanban({ tipo: 'erro', texto: msgErro });
     } finally {
       setClonandoId(null);
     }
+  };
+
+  const handleSalvarModeloMaterial = async (
+    nome: string,
+    itens: ItemMaterialCalculadora[]
+  ) => {
+    if (!ehPremium) return;
+    const itensLimpos = itens.slice(0, 30).map((it, idx) => ({
+      id: String(it.id || `mat-${idx}`).slice(0, 40),
+      nome: String(it.nome || 'Material').trim().slice(0, 80) || 'Material',
+      quantidade: Math.max(0, Number(it.quantidade) || 0),
+      custoUnitario: Math.max(0, Number(it.custoUnitario) || 0),
+    }));
+    await addDoc(collection(db, 'artesaos', user.uid, 'modelosMateriais'), {
+      uid: user.uid,
+      nome: nome.trim().slice(0, 60),
+      itens: itensLimpos,
+      criadoEm: serverTimestamp(),
+      atualizadoEm: serverTimestamp(),
+    });
+  };
+
+  const handleExcluirModeloMaterial = async (modeloId: string) => {
+    if (!ehPremium) return;
+    await deleteDoc(doc(db, 'artesaos', user.uid, 'modelosMateriais', modeloId));
   };
 
   const handleFotoPerfil = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -773,6 +969,8 @@ export function PainelArtesao() {
         return;
       }
 
+      const corAplicada: CorDestaque = ehPremium ? pubCor : '#2D254E';
+
       batch.update(doc(db, 'perfisPublicos', user.uid), {
         slug: slugLimpo,
         nomeAtelie: nomeLimpo,
@@ -782,7 +980,7 @@ export function PainelArtesao() {
         fotoBase64: pubFotoBase64,
         prazoMedioDias: Math.max(1, Math.min(365, Math.round(Number(pubPrazo) || 14))),
         ativo: pubAtivo,
-        corDestaque: pubCor,
+        corDestaque: corAplicada,
         categorias: categoriasLista,
         atualizadoEm: serverTimestamp(),
       });
@@ -800,6 +998,7 @@ export function PainelArtesao() {
         await deleteDoc(doc(db, 'slugs', slugAntigo));
       }
 
+      setPubCor(corAplicada);
       setPubMensagem('Página pública atualizada com sucesso.');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `perfisPublicos/${user.uid}`);
@@ -882,8 +1081,6 @@ export function PainelArtesao() {
         telefone: cfgTelefone.trim().slice(0, 30),
         valorHoraPadrao: Math.max(0, Math.min(10000, Number(cfgValorHora) || 0)),
         margemPadrao: Math.max(0, Math.min(300, Number(cfgMargem) || 0)),
-        taxaPlataformaPadrao: Math.max(0, Math.min(50, Number(cfgTaxa) || 0)),
-        percentualIndiretoPadrao: Math.max(0, Math.min(100, Number(cfgIndireto) || 0)),
         atualizadoEm: serverTimestamp(),
       });
       setCfgMsg('Parâmetros padrão atualizados.');
@@ -903,16 +1100,16 @@ export function PainelArtesao() {
       let imagensRemovidas = 0;
 
       for (const ped of pedidos) {
-        if (ped.clienteEmail === 'expurgado@lgpd.local') continue;
-        const raw = ped.encerradoEm as { toMillis?: () => number; seconds?: number } | null | undefined;
-        const encerradoMs =
-          raw && typeof raw.toMillis === 'function'
-            ? raw.toMillis()
-            : raw && typeof raw.seconds === 'number'
-              ? raw.seconds * 1000
-              : null;
-
-        if (!estaElegivelParaExpurgo(ped.status, encerradoMs, agoraMs)) continue;
+        if (
+          ped.contatoValor === 'expurgado@lgpd.local' ||
+          ped.clienteEmail === 'expurgado@lgpd.local'
+        ) {
+          continue;
+        }
+        const encerradoMs = extrairTimestampMs(ped.encerradoEm);
+        if (!estaElegivelParaExpurgo(normalizarStatusLegado(ped.status), encerradoMs, agoraMs)) {
+          continue;
+        }
 
         const imgsSnap = await getDocs(collection(db, 'artesaos', user.uid, 'pedidos', ped.id, 'imagens'));
         if (!imgsSnap.empty) {
@@ -922,14 +1119,23 @@ export function PainelArtesao() {
           imagensRemovidas += imgsSnap.size;
         }
 
-        await updateDoc(doc(db, 'artesaos', user.uid, 'pedidos', ped.id), {
+        const payloadExpurgo: Record<string, unknown> = {
           clienteNome: 'Dados expurgados (LGPD)',
-          clienteEmail: 'expurgado@lgpd.local',
-          clienteWhatsApp: '',
           notasInternas: '',
           totalImagens: 0,
           atualizadoEm: serverTimestamp(),
-        });
+        };
+        if (ped.contatoValor !== undefined) {
+          payloadExpurgo.contatoValor = 'expurgado@lgpd.local';
+        }
+        if (ped.clienteEmail !== undefined) {
+          payloadExpurgo.clienteEmail = 'expurgado@lgpd.local';
+        }
+        if (ped.clienteWhatsApp !== undefined) {
+          payloadExpurgo.clienteWhatsApp = '';
+        }
+
+        await updateDoc(doc(db, 'artesaos', user.uid, 'pedidos', ped.id), payloadExpurgo);
 
         await addDoc(collection(db, 'artesaos', user.uid, 'pedidos', ped.id, 'historico'), {
           tipo: 'nota',
@@ -963,8 +1169,9 @@ export function PainelArtesao() {
         return;
       }
 
-      // Remove itens públicos do portfólio, perfil público e slug antes de remover a conta principal
-      const portSnap = await getDocs(collection(db, 'perfisPublicos', user.uid, 'portfolio'));
+      const portSnap = await getDocs(
+        query(collection(db, 'perfisPublicos', user.uid, 'portfolio'), where('uid', '==', user.uid))
+      );
       if (!portSnap.empty) {
         const b = writeBatch(db);
         portSnap.docs.forEach((d) => b.delete(d.ref));
@@ -975,7 +1182,6 @@ export function PainelArtesao() {
       }
       await deleteDoc(doc(db, 'perfisPublicos', user.uid));
 
-      // Remove o documento principal do artesão (habilita limpeza completa das subcoleções pelas regras)
       await deleteDoc(doc(db, 'artesaos', user.uid));
 
       const pedidosSnap = await getDocs(collection(db, 'artesaos', user.uid, 'pedidos'));
@@ -998,6 +1204,13 @@ export function PainelArtesao() {
         await usoBatch.commit();
       }
 
+      const modelosSnap = await getDocs(collection(db, 'artesaos', user.uid, 'modelosMateriais'));
+      if (!modelosSnap.empty) {
+        const modBatch = writeBatch(db);
+        modelosSnap.docs.forEach((d) => modBatch.delete(d.ref));
+        await modBatch.commit();
+      }
+
       await deleteUser(current);
     } catch (err) {
       const code = err && typeof err === 'object' && 'code' in err ? String((err as { code: unknown }).code) : '';
@@ -1012,13 +1225,19 @@ export function PainelArtesao() {
   };
 
   const urlPublicaRelativa = `/a/${perfilPublico.slug}`;
-  const semRetornoPedidos = pedidos.filter(
-    (p) => normalizarStatusLegado(p.status) === 'Sem retorno'
+  const pedidosAtivosCount = pedidos.filter((p) => {
+    const st = normalizarStatusLegado(p.status);
+    return (STATUS_KANBAN_PRINCIPAIS as readonly string[]).includes(st);
+  }).length;
+  const recusadosPedidos = pedidos.filter(
+    (p) => normalizarStatusLegado(p.status) === 'Recusado'
   );
   const canceladosPedidos = pedidos.filter(
     (p) => normalizarStatusLegado(p.status) === 'Cancelado'
   );
-  const colunasVisiveis = filtroStatus === 'todos' ? TODOS_STATUS : [filtroStatus];
+  const arquivadosCount = recusadosPedidos.length + canceladosPedidos.length;
+  const colunasVisiveis =
+    filtroStatus === 'todos' ? STATUS_KANBAN_PRINCIPAIS : [filtroStatus];
 
   return (
     <div className="min-h-screen bg-[#FAF9FC] text-[#2D254E] flex flex-col lg:flex-row">
@@ -1027,12 +1246,12 @@ export function PainelArtesao() {
         <div className="p-5 space-y-6">
           <div>
             <Link to="/" className="font-display text-xl font-semibold text-[#2D254E]">
-              Ofício &amp; Medida
+              Encomendei
             </Link>
             <p className="text-xs text-[#728168] mt-1 truncate">{artesao.nomeAtelie}</p>
           </div>
 
-          {/* Contador do plano (REQ03 / RN01 / RN06) */}
+          {/* Contador do plano (RN01 / RN06) */}
           <div className="bg-[#FAF9FC] border border-[#E4DFEC] rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium text-[#2D254E]">Plano {planoInfo.nome}</span>
@@ -1041,9 +1260,7 @@ export function PainelArtesao() {
               </span>
             </div>
             <p className="text-xs font-medium text-[#2D254E]">
-              {checagemPlano.limite !== null
-                ? `${usoExibido} de ${checagemPlano.limite} pedidos neste mês`
-                : `${usoExibido} pedidos neste mês (ilimitado)`}
+              {textoContadorTopo}
             </p>
             <div className="h-1.5 bg-[#E4DFEC] rounded-full overflow-hidden">
               <div
@@ -1056,7 +1273,7 @@ export function PainelArtesao() {
                 }}
               />
             </div>
-            {planoInfo.id === 'gratuito' && (
+            {!ehPremium && (
               <button
                 type="button"
                 onClick={() => setModalPremiumAberto(true)}
@@ -1078,31 +1295,31 @@ export function PainelArtesao() {
               }`}
             >
               <FolderKanban className="w-4 h-4 shrink-0" />
-              Kanban ({pedidos.length})
+              Kanban ({pedidosAtivosCount})
             </button>
             <button
               type="button"
-              onClick={() => setAba('semRetornoCancelados')}
+              onClick={() => setAba('arquivados')}
               className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                aba === 'semRetornoCancelados'
+                aba === 'arquivados'
                   ? 'bg-[#2D254E] text-white'
                   : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
               }`}
             >
-              <Clock className="w-4 h-4 shrink-0" />
-              Sem retorno e Cancelados ({semRetornoPedidos.length + canceladosPedidos.length})
+              <Archive className="w-4 h-4 shrink-0" />
+              Arquivados ({arquivadosCount})
             </button>
             <button
               type="button"
-              onClick={() => setAba('portfolio')}
+              onClick={() => setAba('minhaPagina')}
               className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                aba === 'portfolio'
+                aba === 'minhaPagina'
                   ? 'bg-[#2D254E] text-white'
                   : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
               }`}
             >
               <LayoutGrid className="w-4 h-4 shrink-0" />
-              Vitrine e portfólio
+              Minha página
             </button>
             <button
               type="button"
@@ -1115,6 +1332,18 @@ export function PainelArtesao() {
             >
               <Calculator className="w-4 h-4 shrink-0" />
               Calculadora
+            </button>
+            <button
+              type="button"
+              onClick={() => setAba('relatorios')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                aba === 'relatorios'
+                  ? 'bg-[#2D254E] text-white'
+                  : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4 shrink-0" />
+              Relatórios
             </button>
             <button
               type="button"
@@ -1154,17 +1383,24 @@ export function PainelArtesao() {
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="bg-white border-b border-[#E4DFEC] px-6 py-4 flex flex-wrap items-center justify-between gap-4">
           <div className="text-xs text-[#728168]">
-            <span>Ateliê</span>
+            <span>Encomendei</span>
             <span className="mx-2" aria-hidden="true">/</span>
             <span className="font-medium text-[#2D254E]">
               {aba === 'pedidos' && 'Painel de pedidos (Kanban)'}
-              {aba === 'semRetornoCancelados' && 'Pedidos Sem retorno e Cancelados'}
-              {aba === 'portfolio' && 'Página pública e portfólio'}
+              {aba === 'arquivados' && 'Arquivados (Recusados e Cancelados)'}
+              {aba === 'minhaPagina' && 'Minha página e portfólio'}
               {aba === 'calculadora' && 'Calculadora de precificação'}
+              {aba === 'relatorios' && 'Relatórios do ateliê'}
               {aba === 'configuracoes' && 'Configurações e LGPD'}
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="text-xs font-mono text-[#2D254E] bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg px-3 py-1.5">
+              {textoContadorTopo}
+            </span>
+            <span className="text-xs text-[#728168] bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg px-3 py-1.5">
+              {AVISO_CONTROLE_MANUAL}
+            </span>
             <button
               type="button"
               onClick={() => {
@@ -1172,23 +1408,35 @@ export function PainelArtesao() {
                 setAvisoCopiaSlug(true);
                 setTimeout(() => setAvisoCopiaSlug(false), 2000);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4DFEC] text-xs font-medium text-[#2D254E] hover:bg-[#F4F2F7] cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4DFEC] text-xs font-medium text-[#2D254E] hover:bg-[#F4F2F7] cursor-pointer whitespace-nowrap shrink-0"
             >
               <Copy className="w-3.5 h-3.5" />
               {avisoCopiaSlug ? 'Link copiado' : 'Copiar link público'}
+            </button>
+            <button
+              type="button"
+              onClick={() => alternarTutorialPainel(!tutorialAberto)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4DFEC] text-xs font-medium text-[#2D254E] hover:bg-[#F4F2F7] cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              {tutorialAberto ? 'Ocultar tutorial' : 'Reabrir tutorial'}
             </button>
           </div>
         </header>
 
         <main className="flex-1 p-6 space-y-6">
-          {/* Aviso de limite atingido (RN06 / REQ07) */}
+          {tutorialAberto && (
+            <GuiaTutoriaisCurtos onRecolher={() => alternarTutorialPainel(false)} />
+          )}
+
+          {/* Aviso de limite atingido (RN06) */}
           {atingiuLimitePlano && (
             <div className="bg-[#2D254E] text-white rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-start gap-3">
                 <AlertCircle className="w-5 h-5 text-[#D065D6] shrink-0 mt-0.5" />
                 <div>
                   <p className="text-sm font-semibold">
-                    Limite mensal de {checagemPlano.limite ?? 10} pedidos atingido no plano Free
+                    Limite mensal de {checagemPlano.limite ?? 10} pedidos atingido no Plano Free
                   </p>
                   <p className="text-xs text-white/75 mt-0.5">
                     Novos pedidos públicos estão bloqueados até o dia 1º do próximo mês.
@@ -1228,7 +1476,43 @@ export function PainelArtesao() {
 
           {aba === 'pedidos' && (
             <>
-              {/* Barra de filtros por busca, status e prazo (REQ03) */}
+              {/* Banner discreto de novos pedidos aguardando triagem */}
+              {pedidosNovosRecentes.length > 0 && (
+                <div
+                  role="status"
+                  className="bg-white border border-[#E4DFEC] rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-2.5 text-sm text-[#2D254E]">
+                    <Sparkles className="w-4 h-4 text-[#D065D6] shrink-0" />
+                    <p className="font-medium">
+                      <span className="font-mono tabular-nums font-semibold">
+                        {pedidosNovosRecentes.length}
+                      </span>{' '}
+                      {pedidosNovosRecentes.length === 1
+                        ? 'novo pedido aguardando triagem'
+                        : 'novos pedidos aguardando triagem'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFiltroStatus('Novo')}
+                      className="px-3 py-1.5 rounded-lg border border-[#E4DFEC] text-xs font-medium text-[#2D254E] hover:bg-[#F4F2F7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Filtrar &apos;Novo&apos;
+                    </button>
+                    <button
+                      type="button"
+                      onClick={marcarNovosPedidosComoVistos}
+                      className="px-3 py-1.5 rounded-lg bg-[#2D254E] text-white text-xs font-semibold hover:bg-[#2D254E]/90 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Marcar como vistos
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Barra de filtros por busca, status e prazo */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="relative flex-1 min-w-[220px] max-w-sm">
                   <Search className="w-4 h-4 text-[#728168] absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -1250,8 +1534,8 @@ export function PainelArtesao() {
                     }
                     className="px-3 py-2 text-xs font-medium bg-white border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6]"
                   >
-                    <option value="todos">Todos os status</option>
-                    {TODOS_STATUS.map((st) => (
+                    <option value="todos">Todas as 7 etapas do Kanban</option>
+                    {STATUS_KANBAN_PRINCIPAIS.map((st) => (
                       <option key={st} value={st}>
                         {st}
                       </option>
@@ -1331,6 +1615,10 @@ export function PainelArtesao() {
                           <div className="space-y-2.5">
                             {cards.map((ped) => {
                               const statusCard = normalizarStatusLegado(ped.status);
+                              const opcoesCard: StatusPedido[] = [
+                                statusCard,
+                                ...obterTransicoesManuais(statusCard),
+                              ];
                               const precoCard =
                                 ped.orcamentoAtual?.precoFinal ?? ped.orcamentoAtual?.valorTotal;
                               const prazoCard =
@@ -1357,15 +1645,25 @@ export function PainelArtesao() {
                                     className="w-full text-left space-y-1.5 cursor-pointer"
                                   >
                                     <div className="flex items-center justify-between gap-2 text-[11px] text-[#728168]">
-                                      <span className="font-mono font-medium text-[#2D254E]">
-                                        {ped.codigo}
-                                      </span>
+                                      <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="font-mono font-medium text-[#2D254E] shrink-0">
+                                          {ped.codigo}
+                                        </span>
+                                        {idsNovosRecentes.has(ped.id) && (
+                                          <>
+                                            <span aria-hidden="true">·</span>
+                                            <span className="font-semibold text-[#D065D6] whitespace-nowrap">
+                                              Novo pedido
+                                            </span>
+                                          </>
+                                        )}
+                                      </div>
                                       {diasVal !== null ? (
-                                        <span className="font-mono text-[#D065D6] font-medium">
+                                        <span className="font-mono text-[#D065D6] font-medium shrink-0">
                                           {diasVal}d validade
                                         </span>
                                       ) : (
-                                        <span>{ped.totalImagens} foto(s)</span>
+                                        <span className="shrink-0">{ped.totalImagens} foto(s)</span>
                                       )}
                                     </div>
                                     <p className="text-sm font-semibold text-[#2D254E] line-clamp-2">
@@ -1394,18 +1692,19 @@ export function PainelArtesao() {
                                     )}
                                   </button>
 
-                                  {/* Menu rápido de status no card */}
+                                  {/* Menu rápido de status no card: somente transições permitidas (RN04) */}
                                   <div className="pt-1 border-t border-[#E4DFEC]">
                                     <select
                                       aria-label={`Alterar status de ${ped.codigo}`}
+                                      disabled={ehStatusTerminal(statusCard)}
                                       value={statusCard}
                                       onChange={(e) => {
                                         const destino = e.target.value as StatusPedido;
                                         void executarMudancaStatus(ped, destino);
                                       }}
-                                      className="w-full px-2 py-1.5 text-[11px] font-medium bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6] cursor-pointer"
+                                      className="w-full px-2 py-1.5 text-[11px] font-medium bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60 focus:outline-none focus:border-[#D065D6] cursor-pointer"
                                     >
-                                      {TODOS_STATUS.map((stOpt) => (
+                                      {opcoesCard.map((stOpt) => (
                                         <option key={stOpt} value={stOpt}>
                                           {stOpt}
                                         </option>
@@ -1425,26 +1724,26 @@ export function PainelArtesao() {
             </>
           )}
 
-          {aba === 'semRetornoCancelados' && (
+          {aba === 'arquivados' && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-              {/* Coluna Sem retorno (RN07) */}
+              {/* Recusados */}
               <section className="bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4">
                 <div>
                   <h2 className="font-display text-xl font-semibold text-[#2D254E]">
-                    Sem retorno ({semRetornoPedidos.length})
+                    Recusados ({recusadosPedidos.length})
                   </h2>
                   <p className="text-xs text-[#728168] mt-1">
-                    Orçamentos que passaram de 7 dias sem resposta do cliente (RN07). Você pode reenviar uma nova validade, aprovar, recusar ou cancelar.
+                    Orçamentos recusados manualmente (RN09). Estados finais nunca são reabertos (RN11).
                   </p>
                 </div>
 
-                {semRetornoPedidos.length === 0 ? (
+                {recusadosPedidos.length === 0 ? (
                   <p className="text-sm text-[#728168] py-4">
-                    Nenhum pedido aguardando retorno expirado.
+                    Nenhum pedido recusado.
                   </p>
                 ) : (
                   <div className="space-y-3">
-                    {semRetornoPedidos.map((ped) => {
+                    {recusadosPedidos.map((ped) => {
                       const preco = ped.orcamentoAtual?.precoFinal ?? ped.orcamentoAtual?.valorTotal;
                       return (
                         <div
@@ -1473,34 +1772,14 @@ export function PainelArtesao() {
                           <div className="flex flex-wrap gap-2">
                             <button
                               type="button"
-                              onClick={() => executarMudancaStatus(ped, 'Orçamento Enviado')}
-                              className="px-3 py-1.5 rounded-lg bg-[#2D254E] text-white text-xs font-medium cursor-pointer"
+                              disabled={clonandoId === ped.id}
+                              onClick={() => handleClonarPedido(ped)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D254E] text-white text-xs font-semibold hover:bg-[#2D254E]/90 disabled:opacity-50 cursor-pointer"
                             >
-                              Orçamento Enviado (nova validade)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => executarMudancaStatus(ped, 'Aprovado')}
-                              className="px-3 py-1.5 rounded-lg bg-[#94D665] text-[#2D254E] text-xs font-semibold cursor-pointer"
-                            >
-                              Aprovar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => executarMudancaStatus(ped, 'Recusado')}
-                              className="px-3 py-1.5 rounded-lg border border-[#E4DFEC] bg-white text-xs text-[#728168] hover:text-[#2D254E] cursor-pointer"
-                            >
-                              Recusar
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setCancelamentoPendente(ped);
-                                setMotivoCancelamentoModal('');
-                              }}
-                              className="px-3 py-1.5 rounded-lg border border-red-200 bg-white text-xs text-red-700 cursor-pointer"
-                            >
-                              Cancelar
+                              <CopyPlus className="w-3.5 h-3.5" />
+                              {clonandoId === ped.id
+                                ? 'Criando...'
+                                : 'Criar novo pedido a partir deste'}
                             </button>
                             <button
                               type="button"
@@ -1517,14 +1796,14 @@ export function PainelArtesao() {
                 )}
               </section>
 
-              {/* Coluna Cancelados (RN08 / RN11) */}
+              {/* Cancelados (RN08 / RN11) */}
               <section className="bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4">
                 <div>
                   <h2 className="font-display text-xl font-semibold text-[#2D254E]">
                     Cancelados ({canceladosPedidos.length})
                   </h2>
                   <p className="text-xs text-[#728168] mt-1">
-                    Pedidos cancelados com motivo registrado. Estados finais nunca são reabertos (RN11).
+                    Pedidos cancelados com motivo registrado (RN08). Estados finais nunca são reabertos (RN11).
                   </p>
                 </div>
 
@@ -1585,14 +1864,14 @@ export function PainelArtesao() {
             </div>
           )}
 
-          {aba === 'portfolio' && (
+          {aba === 'minhaPagina' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <form
                 onSubmit={handleSalvarPerfilPublico}
                 className="lg:col-span-6 bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4"
               >
                 <h2 className="font-display text-xl font-semibold text-[#2D254E]">
-                  Dados da vitrine pública
+                  Dados da minha página pública
                 </h2>
                 {pubMensagem && (
                   <p className="text-xs bg-[#94D665]/25 border border-[#94D665] text-[#2D254E] px-3.5 py-2.5 rounded-lg">
@@ -1733,28 +2012,43 @@ export function PainelArtesao() {
                 </div>
 
                 <div>
-                  <span className="block text-xs font-medium text-[#728168] mb-2">
-                    Cor de destaque da página
-                  </span>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-medium text-[#728168]">
+                      Cor de destaque da página
+                    </span>
+                    {!ehPremium && (
+                      <span className="text-[11px] text-[#728168] flex items-center gap-1">
+                        <Lock className="w-3 h-3" />
+                        Personalização no Plano Premium
+                      </span>
+                    )}
+                  </div>
                   <div className="flex flex-wrap gap-2">
-                    {CORES_PALETA.map((c) => (
-                      <button
-                        key={c.hex}
-                        type="button"
-                        onClick={() => setPubCor(c.hex)}
-                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs cursor-pointer ${
-                          pubCor === c.hex
-                            ? 'border-[#2D254E] bg-[#F4F2F7] font-semibold'
-                            : 'border-[#E4DFEC]'
-                        }`}
-                      >
-                        <span
-                          className="w-3.5 h-3.5 rounded-full"
-                          style={{ backgroundColor: c.hex }}
-                        />
-                        {c.nome}
-                      </button>
-                    ))}
+                    {CORES_PALETA.map((c) => {
+                      const bloqueadaNoFree = !ehPremium && c.hex !== '#2D254E';
+                      const ativa = (!ehPremium ? '#2D254E' : pubCor) === c.hex;
+                      return (
+                        <button
+                          key={c.hex}
+                          type="button"
+                          disabled={bloqueadaNoFree}
+                          onClick={() => {
+                            if (ehPremium) setPubCor(c.hex);
+                          }}
+                          className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs ${
+                            ativa
+                              ? 'border-[#2D254E] bg-[#F4F2F7] font-semibold'
+                              : 'border-[#E4DFEC]'
+                          } ${bloqueadaNoFree ? 'opacity-45 cursor-not-allowed' : 'cursor-pointer'}`}
+                        >
+                          <span
+                            className="w-3.5 h-3.5 rounded-full"
+                            style={{ backgroundColor: c.hex }}
+                          />
+                          {c.nome}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -1773,7 +2067,7 @@ export function PainelArtesao() {
                   disabled={pubSalvando}
                   className="px-5 py-2.5 rounded-lg bg-[#2D254E] text-white text-sm font-semibold hover:bg-[#2D254E]/90 disabled:opacity-50 cursor-pointer"
                 >
-                  {pubSalvando ? 'Salvando...' : 'Salvar vitrine pública'}
+                  {pubSalvando ? 'Salvando...' : 'Salvar página pública'}
                 </button>
               </form>
 
@@ -1924,7 +2218,93 @@ export function PainelArtesao() {
               <CalculadoraOrcamento
                 valorHoraInicial={artesao.valorHoraPadrao ?? 20}
                 margemInicial={artesao.margemPadrao ?? 25}
+                mostrarModelosMateriais
+                ehPremium={ehPremium}
+                modelosMateriais={modelosMateriais}
+                onSalvarModeloMaterial={handleSalvarModeloMaterial}
+                onExcluirModeloMaterial={handleExcluirModeloMaterial}
               />
+            </div>
+          )}
+
+          {aba === 'relatorios' && (
+            <div className="space-y-6">
+              <div>
+                <h2 className="font-display text-2xl font-semibold text-[#2D254E]">
+                  Relatórios mensais ({mesAtualBahia})
+                </h2>
+                <p className="text-sm text-[#728168]">
+                  Acompanhamento de pedidos por etapa, volume financeiro aprovado e taxa de aprovação.
+                </p>
+              </div>
+
+              {!ehPremium ? (
+                <div className="bg-white border border-[#E4DFEC] rounded-2xl p-8 space-y-4 max-w-xl">
+                  <div className="flex items-center gap-2.5 text-[#2D254E]">
+                    <Lock className="w-5 h-5 text-[#D065D6]" />
+                    <h3 className="font-display text-lg font-semibold">
+                      Relatórios disponíveis no Plano Premium
+                    </h3>
+                  </div>
+                  <p className="text-sm text-[#728168] leading-relaxed">
+                    No Plano Premium ({formatarMoedaBrl(PRECO_PREMIUM_MENSAL)}/mês), você desbloqueia a visão
+                    consolidada de pedidos por status no mês, valor total aprovado e taxa de aprovação, além de pedidos ilimitados e modelos de materiais.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setModalPremiumAberto(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#2D254E] text-white text-xs font-semibold hover:bg-[#2D254E]/90 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Migrar para o Premium
+                  </button>
+                </div>
+              ) : (
+                <div className="space-y-6">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div className="bg-white border border-[#E4DFEC] rounded-2xl p-5">
+                      <p className="text-xs text-[#728168]">Pedidos no mês</p>
+                      <p className="font-display text-3xl font-semibold font-mono tabular-nums text-[#2D254E] mt-1">
+                        {relatorioMes.totalPedidosMes}
+                      </p>
+                    </div>
+                    <div className="bg-white border border-[#E4DFEC] rounded-2xl p-5">
+                      <p className="text-xs text-[#728168]">Valor total aprovado no mês</p>
+                      <p className="font-display text-3xl font-semibold font-mono tabular-nums text-[#2D254E] mt-1">
+                        {formatarMoedaBrl(relatorioMes.valorTotalAprovado)}
+                      </p>
+                    </div>
+                    <div className="bg-white border border-[#E4DFEC] rounded-2xl p-5">
+                      <p className="text-xs text-[#728168]">Taxa de aprovação no mês</p>
+                      <p className="font-display text-3xl font-semibold font-mono tabular-nums text-[#2D254E] mt-1">
+                        {relatorioMes.taxaAprovacao}%
+                      </p>
+                      <p className="text-[11px] text-[#728168] mt-1">
+                        {relatorioMes.totalAprovadosOuMais} aprovado(s) · {relatorioMes.totalRecusados} recusado(s)
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4">
+                    <h3 className="font-display text-lg font-semibold text-[#2D254E]">
+                      Pedidos por status em {mesAtualBahia}
+                    </h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+                      {TODOS_STATUS.map((st) => (
+                        <div
+                          key={st}
+                          className="bg-[#FAF9FC] border border-[#E4DFEC] rounded-xl p-3.5"
+                        >
+                          <p className="text-xs text-[#728168] truncate">{st}</p>
+                          <p className="font-mono text-xl font-semibold text-[#2D254E] mt-1 tabular-nums">
+                            {relatorioMes.contagemPorStatus[st] ?? 0}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1982,33 +2362,6 @@ export function PainelArtesao() {
                       className="w-full px-3.5 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg"
                     />
                   </label>
-                  <label className="block">
-                    <span className="block text-xs font-medium text-[#728168] mb-1">
-                      Custos indiretos (%)
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      value={cfgIndireto}
-                      onChange={(e) => setCfgIndireto(Number(e.target.value))}
-                      className="w-full px-3.5 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="block text-xs font-medium text-[#728168] mb-1">
-                      Taxa pagamento (%)
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      max={45}
-                      step="0.1"
-                      value={cfgTaxa}
-                      onChange={(e) => setCfgTaxa(Number(e.target.value))}
-                      className="w-full px-3.5 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg"
-                    />
-                  </label>
                 </div>
 
                 <button
@@ -2041,10 +2394,10 @@ export function PainelArtesao() {
               </form>
 
               <div className="lg:col-span-6 space-y-6">
-                {/* Expurgo LGPD */}
+                {/* Expurgo LGPD (RT-EXPURGO) */}
                 <div className="bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-3">
                   <h2 className="font-display text-xl font-semibold text-[#2D254E]">
-                    Conformidade e expurgo LGPD (RN10)
+                    Conformidade e expurgo LGPD (RT-EXPURGO)
                   </h2>
                   <p className="text-xs text-[#728168] leading-relaxed">
                     Pedidos encerrados há mais de 12 meses são anonimizados diariamente às 03:00
@@ -2112,6 +2465,9 @@ export function PainelArtesao() {
           clonandoPedido={clonandoId === pedidoSelecionado.id}
           erroClonagem={erroClonagem}
           aoClonarPedido={handleClonarPedido}
+          modelosMateriais={modelosMateriais}
+          onSalvarModeloMaterial={handleSalvarModeloMaterial}
+          onExcluirModeloMaterial={handleExcluirModeloMaterial}
           onFechar={() => {
             setPedidoSelecionadoId(null);
             setErroClonagem(null);
@@ -2211,13 +2567,13 @@ export function PainelArtesao() {
               </button>
             </div>
             <p className="text-sm text-[#728168] leading-relaxed">
-              No plano Premium ({formatarMoedaBrl(49)}/mês) você recebe pedidos ilimitados por mês,
-              sem comissão sobre vendas (RN05).
+              No Plano Premium ({formatarMoedaBrl(PRECO_PREMIUM_MENSAL)}/mês) você recebe pedidos ilimitados por mês,
+              personalização de cor da página pública, modelos de materiais na calculadora e relatórios mensais — sem comissão sobre vendas (RN05).
             </p>
             <div className="bg-[#FAF9FC] border border-[#E4DFEC] rounded-xl p-4 text-xs text-[#2D254E] space-y-1.5">
               <p className="font-semibold">Seu uso atual em {mesAtualBahia}:</p>
               <p>
-                {usoExibido} de {checagemPlano.limite ?? 10} pedidos registrados no plano Free.
+                {usoExibido} de {checagemPlano.limite ?? 10} pedidos registrados no Plano Free.
               </p>
             </div>
             <p className="text-xs text-[#728168]">

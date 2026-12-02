@@ -21,24 +21,29 @@ import {
 } from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  AVISO_CONTROLE_MANUAL,
   DIAS_VALIDADE_ORCAMENTO,
   MENSAGEM_TRANSICAO_BLOQUEADA,
   calcularDataEntregaEstimada,
   diasRestantesValidade,
   ehStatusTerminal,
+  formatarContatoPedido,
   formatarDataBr,
   formatarMoedaBrl,
+  normalizarPlano,
   normalizarStatusLegado,
   obterTransicoesManuais,
   podeEditarPreco,
   podeTransicionarStatus,
   proximaVersaoOrcamento,
+  type ItemMaterialCalculadora,
   type StatusPedido,
 } from '../lib/regras';
 import type {
   ArtesaoDoc,
   HistoricoEventoDoc,
   ImagemPedidoDoc,
+  ModeloMaterialDoc,
   OrcamentoVersaoDoc,
   PedidoDoc,
 } from '../lib/tipos';
@@ -52,6 +57,9 @@ interface ModalDetalhePedidoProps {
   clonandoPedido?: boolean;
   erroClonagem?: string | null;
   aoClonarPedido?: (pedido: PedidoDoc) => void | Promise<void>;
+  modelosMateriais?: ModeloMaterialDoc[];
+  onSalvarModeloMaterial?: (nome: string, itens: ItemMaterialCalculadora[]) => Promise<void>;
+  onExcluirModeloMaterial?: (modeloId: string) => Promise<void>;
   onFechar: () => void;
 }
 
@@ -63,6 +71,9 @@ export function ModalDetalhePedido({
   clonandoPedido = false,
   erroClonagem = null,
   aoClonarPedido,
+  modelosMateriais = [],
+  onSalvarModeloMaterial,
+  onExcluirModeloMaterial,
   onFechar,
 }: ModalDetalhePedidoProps) {
   const [aba, setAba] = useState<'resumo' | 'orcamento' | 'historico'>(abaInicial);
@@ -156,6 +167,8 @@ export function ModalDetalhePedido({
       : null;
 
   const ultimaVersaoOrc = orcamentos[0] ?? null;
+  const contatoFormatado = formatarContatoPedido(pedido);
+  const ehPremium = normalizarPlano(artesao.plano) === 'premium';
 
   const alterarStatus = async (novoStatus: StatusPedido, motivoCanc?: string) => {
     setErroModal(null);
@@ -277,6 +290,7 @@ export function ModalDetalhePedido({
           ? Math.max(0, Math.min(1000000, Number(dados.resultado.precoAjustado) || 0))
           : null;
       const precoFinalSeg = Math.max(0, Math.min(1000000, Number(dados.resultado.precoFinal) || 0));
+      const sinalSeg = Math.max(0, Math.min(1000000, Number(dados.sinalEntrada) || 0));
       const dataEntrega = calcularDataEntregaEstimada(prazoSeg);
 
       const batch = writeBatch(db);
@@ -294,7 +308,7 @@ export function ModalDetalhePedido({
         justificativaAjuste: dados.justificativaAjuste.trim().slice(0, 500),
         precoFinal: precoFinalSeg,
         valorTotal: precoFinalSeg,
-        sinalEntrada: 0,
+        sinalEntrada: sinalSeg,
         lucroLiquidoEstimado: Math.max(
           -100000,
           Math.min(1000000, Number(dados.resultado.lucroLiquidoEstimado) || 0)
@@ -318,6 +332,7 @@ export function ModalDetalhePedido({
         justificativaAjuste: dados.justificativaAjuste.trim().slice(0, 500),
         precoFinal: precoFinalSeg,
         valorTotal: precoFinalSeg,
+        sinalEntrada: sinalSeg,
         validadeDias: validadeSeg,
         observacoes: dados.observacoes.trim().slice(0, 1000),
         criadoEm: serverTimestamp(),
@@ -399,14 +414,19 @@ export function ModalDetalhePedido({
               {pedido.titulo}
             </h2>
           </div>
-          <button
-            type="button"
-            onClick={onFechar}
-            aria-label="Fechar detalhes do pedido"
-            className="p-2 rounded-lg text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7] transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden sm:inline-block text-[11px] font-medium text-[#728168] bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg px-2.5 py-1">
+              {AVISO_CONTROLE_MANUAL}
+            </span>
+            <button
+              type="button"
+              onClick={onFechar}
+              aria-label="Fechar detalhes do pedido"
+              className="p-2 rounded-lg text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7] transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Navegação de abas */}
@@ -448,6 +468,10 @@ export function ModalDetalhePedido({
 
         {/* Conteúdo */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
+          <p className="sm:hidden text-[11px] font-medium text-[#728168] bg-white border border-[#E4DFEC] rounded-lg px-3 py-2">
+            {AVISO_CONTROLE_MANUAL}
+          </p>
+
           {aviso && (
             <div className="bg-[#94D665]/20 border border-[#94D665] text-[#2D254E] text-sm px-4 py-3 rounded-xl">
               {aviso}
@@ -571,7 +595,7 @@ export function ModalDetalhePedido({
                   )}
                 </div>
 
-                {/* Edição apenas de observações e prazo (REQ04) */}
+                {/* Edição apenas de observações e prazo */}
                 <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-4">
                   <h3 className="font-display text-base font-semibold text-[#2D254E]">
                     Observações e prazo
@@ -639,13 +663,18 @@ export function ModalDetalhePedido({
                   </h3>
                   <div className="space-y-1 text-sm">
                     <p className="font-medium text-[#2D254E]">{pedido.clienteNome}</p>
-                    <p className="text-[#728168]">{pedido.clienteEmail}</p>
-                    {pedido.clienteWhatsApp && (
-                      <p className="font-mono text-xs text-[#2D254E]">{pedido.clienteWhatsApp}</p>
+                    <p className="text-xs text-[#728168]">{contatoFormatado.rotulo}</p>
+                    <p className="font-mono text-xs text-[#2D254E] break-all">
+                      {contatoFormatado.valor}
+                    </p>
+                    {contatoFormatado.secundario && (
+                      <p className="font-mono text-xs text-[#728168] break-all">
+                        {contatoFormatado.secundario}
+                      </p>
                     )}
                   </div>
                   <p className="text-[11px] text-[#728168] pt-1">
-                    Envie o orçamento e negocie externamente com o cliente. Depois, atualize o status abaixo.
+                    {AVISO_CONTROLE_MANUAL}. Negocie externamente pelo contato informado e atualize o status abaixo.
                   </p>
                 </div>
 
@@ -789,6 +818,15 @@ export function ModalDetalhePedido({
                             )}
                           </>
                         )}
+                      {typeof pedido.orcamentoAtual.sinalEntrada === 'number' &&
+                        pedido.orcamentoAtual.sinalEntrada > 0 && (
+                          <div className="flex justify-between text-xs">
+                            <span className="text-[#728168]">Sinal (informativo)</span>
+                            <span className="font-mono tabular-nums">
+                              {formatarMoedaBrl(pedido.orcamentoAtual.sinalEntrada)}
+                            </span>
+                          </div>
+                        )}
                       <div className="flex justify-between pt-2 border-t border-[#E4DFEC]">
                         <span className="font-medium text-[#2D254E]">Preço final</span>
                         <span className="font-mono tabular-nums font-semibold text-[#2D254E]">
@@ -826,6 +864,7 @@ export function ModalDetalhePedido({
                 itensIniciais={ultimaVersaoOrc?.itensMateriais}
                 precoAjustadoInicial={ultimaVersaoOrc?.precoAjustado ?? null}
                 justificativaInicial={ultimaVersaoOrc?.justificativaAjuste ?? ''}
+                sinalEntradaInicial={ultimaVersaoOrc?.sinalEntrada ?? 0}
                 prazoInicialDias={ultimaVersaoOrc?.prazoEstimadoDias ?? pedido.prazoEstimadoDias ?? 14}
                 observacoesIniciais={ultimaVersaoOrc?.observacoes ?? ''}
                 bloqueado={!podeAlterarPreco}
@@ -833,6 +872,11 @@ export function ModalDetalhePedido({
                 salvando={salvandoOrcamento}
                 textoBotaoSalvar="Salvar preço"
                 onSalvarOrcamento={salvarNovaVersaoOrcamento}
+                mostrarModelosMateriais
+                ehPremium={ehPremium}
+                modelosMateriais={modelosMateriais}
+                onSalvarModeloMaterial={onSalvarModeloMaterial}
+                onExcluirModeloMaterial={onExcluirModeloMaterial}
               />
 
               <div className="bg-white border border-[#E4DFEC] rounded-xl p-5">
@@ -866,6 +910,9 @@ export function ModalDetalhePedido({
                               {formatarMoedaBrl(calcOrc)}
                               {orc.precoAjustado !== undefined && orc.precoAjustado !== null
                                 ? ` · Ajustado: ${formatarMoedaBrl(orc.precoAjustado)}`
+                                : ''}
+                              {typeof orc.sinalEntrada === 'number' && orc.sinalEntrada > 0
+                                ? ` · Sinal anotado: ${formatarMoedaBrl(orc.sinalEntrada)}`
                                 : ''}
                             </p>
                             {orc.justificativaAjuste && (

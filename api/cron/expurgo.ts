@@ -60,7 +60,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     for (const pedidoDoc of pedidosSnapshot.docs) {
       const dados = pedidoDoc.data();
-      if (dados.clienteEmail === 'expurgado@lgpd.local') {
+      if (
+        dados.clienteNome === 'Dados expurgados (LGPD)' ||
+        dados.contatoValor === 'expurgado@lgpd.local' ||
+        dados.clienteEmail === 'expurgado@lgpd.local'
+      ) {
         continue;
       }
 
@@ -70,7 +74,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         continue;
       }
 
-      // Remover imagens privadas do pedido
+      // RT-EXPURGO: remover imagens privadas do pedido
       const imgsSnap = await pedidoDoc.ref.collection('imagens').get();
       if (!imgsSnap.empty) {
         const imgBatch = db.batch();
@@ -79,9 +83,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         imagensRemovidas += imgsSnap.size;
       }
 
-      // Anonimizar dados pessoais (LGPD) preservando métricas contábeis/históricas
+      // RT-EXPURGO: anonimizar dados pessoais preservando métricas históricas
       await pedidoDoc.ref.update({
         clienteNome: 'Dados expurgados (LGPD)',
+        contatoValor: 'expurgado@lgpd.local',
         clienteEmail: 'expurgado@lgpd.local',
         clienteWhatsApp: '',
         notasInternas: '',
@@ -91,7 +96,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       await pedidoDoc.ref.collection('historico').add({
         tipo: 'nota',
-        descricao: 'Expurgo automático LGPD após 12 meses de encerramento: dados pessoais e anexos removidos.',
+        descricao: 'Expurgo automático LGPD após 12 meses de encerramento (RT-EXPURGO): dados pessoais e anexos removidos.',
         autor: 'sistema',
         criadoEm: FieldValue.serverTimestamp(),
       });

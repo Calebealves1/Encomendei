@@ -12,7 +12,7 @@
     },
     "Artesao": {
       "title": "Artesao",
-      "description": "Dados privados, configurações de precificação e cota protegida do artesão.",
+      "description": "Dados privados, parâmetros padrão da calculadora e cota protegida do artesão no Encomendei.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -26,9 +26,7 @@
         "slug": { "type": "string", "maxLength": 40, "pattern": "^$|^[a-z0-9]+(?:-[a-z0-9]+)*$" },
         "valorHoraPadrao": { "type": "number" },
         "margemPadrao": { "type": "number" },
-        "taxaPlataformaPadrao": { "type": "number" },
-        "percentualIndiretoPadrao": { "type": "number" },
-        "plano": { "type": "string", "enum": ["gratuito", "premium", "atelie", "mestre"] },
+        "plano": { "type": "string", "enum": ["gratuito", "premium"] },
         "aceitandoPedidos": { "type": "boolean" },
         "uso": { "type": "number" },
         "mesReferencia": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
@@ -48,9 +46,22 @@
         "atualizadoEm"
       ]
     },
+    "ModeloMaterial": {
+      "title": "ModeloMaterial",
+      "description": "Modelo reutilizável de materiais na calculadora (recurso exclusivo do Plano Premium).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nome": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "itens": { "type": "array" },
+        "criadoEm": { "type": "string", "format": "date-time" },
+        "atualizadoEm": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nome", "itens", "criadoEm", "atualizadoEm"]
+    },
     "UsoMensal": {
       "title": "UsoMensal",
-      "description": "Contagem mensal de pedidos recebidos (AAAA-MM no fuso America/Bahia).",
+      "description": "Contagem mensal de pedidos recebidos (AAAA-MM no fuso America/Bahia, RN01).",
       "type": "object",
       "properties": {
         "mes": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
@@ -62,13 +73,15 @@
     },
     "Pedido": {
       "title": "Pedido",
-      "description": "Pedido sob medida criado na vitrine pública via SDK cliente (validado por firestore.rules) ou replicado a partir de pedido terminal (RN11).",
+      "description": "Pedido sob medida criado na página pública via SDK cliente (validado por firestore.rules) ou replicado a partir de pedido terminal (RN11).",
       "type": "object",
       "properties": {
         "uidArtesao": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "codigo": { "type": "string", "minLength": 4, "maxLength": 32 },
         "clienteNome": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "clienteEmail": { "type": "string", "format": "email", "maxLength": 120 },
+        "contatoTipo": { "type": "string", "enum": ["telefone", "email", "rede_social"] },
+        "contatoValor": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "clienteEmail": { "type": "string", "maxLength": 120 },
         "clienteWhatsApp": { "type": "string", "maxLength": 30 },
         "categoria": { "type": "string", "minLength": 2, "maxLength": 60 },
         "titulo": { "type": "string", "minLength": 3, "maxLength": 120 },
@@ -112,7 +125,8 @@
         "uidArtesao",
         "codigo",
         "clienteNome",
-        "clienteEmail",
+        "contatoTipo",
+        "contatoValor",
         "categoria",
         "titulo",
         "descricao",
@@ -127,7 +141,7 @@
     },
     "ImagemPedido": {
       "title": "ImagemPedido",
-      "description": "Imagem comprimida do pedido (base64, máx 1280px), gravada apenas no lote atômico de criação do pedido.",
+      "description": "Imagem comprimida do pedido (máx 3 imagens JPG/PNG/WEBP, 1280px, até 500 KB), gravada no lote atômico de criação do pedido (RT-IMAGENS).",
       "type": "object",
       "properties": {
         "nome": { "type": "string", "minLength": 1, "maxLength": 120 },
@@ -149,10 +163,7 @@
         "valorHora": { "type": "number" },
         "custoMaoDeObra": { "type": "number" },
         "custoBase": { "type": "number" },
-        "percentualIndireto": { "type": "number" },
         "percentualMargem": { "type": "number" },
-        "percentualTaxa": { "type": "number" },
-        "descontoValor": { "type": "number" },
         "precoCalculado": { "type": "number" },
         "precoAjustado": { "type": "number" },
         "justificativaAjuste": { "type": "string", "maxLength": 500 },
@@ -192,7 +203,7 @@
     },
     "PerfilPublico": {
       "title": "PerfilPublico",
-      "description": "Vitrine pública do artesão sem PII, exibida na rota /a/{slug}, incluindo foto e controle de cota mensal Free.",
+      "description": "Página pública do artesão sem PII e sem exibição do plano na interface, exibida em /a/{slug}.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -205,7 +216,7 @@
         "prazoMedioDias": { "type": "number" },
         "aceitandoPedidos": { "type": "boolean" },
         "ativo": { "type": "boolean" },
-        "plano": { "type": "string", "enum": ["gratuito", "premium", "atelie", "mestre"] },
+        "plano": { "type": "string", "enum": ["gratuito", "premium"] },
         "mesContagem": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^[0-9]{4}-[0-9]{2}$" },
         "pedidosNoMes": { "type": "number" },
         "ultimoPedidoId": { "type": "string", "maxLength": 128 },
@@ -258,7 +269,7 @@
     },
     "SlugReserva": {
       "title": "SlugReserva",
-      "description": "Índice público de unicidade para URLs de artesãos (/a/{slug}).",
+      "description": "Índice público de unicidade para URLs de artesãos (/a/{slug}, RT-SLUG).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -276,6 +287,10 @@
       "schema": { "$ref": "#/entities/Artesao" },
       "description": "Perfil privado e configurações do artesão."
     },
+    "/artesaos/{uid}/modelosMateriais/{modeloId}": {
+      "schema": { "$ref": "#/entities/ModeloMaterial" },
+      "description": "Modelos reutilizáveis de materiais da calculadora (Plano Premium)."
+    },
     "/artesaos/{uid}/uso/{mesId}": {
       "schema": { "$ref": "#/entities/UsoMensal" },
       "description": "Contagem mensal de pedidos recebidos."
@@ -286,11 +301,11 @@
     },
     "/artesaos/{uid}/pedidos/{pedidoId}/imagens/{imagemId}": {
       "schema": { "$ref": "#/entities/ImagemPedido" },
-      "description": "Imagens de referência comprimidas enviadas pelo cliente."
+      "description": "Até 3 imagens de referência comprimidas enviadas pelo cliente (RT-IMAGENS)."
     },
     "/artesaos/{uid}/pedidos/{pedidoId}/orcamentos/{orcamentoId}": {
       "schema": { "$ref": "#/entities/OrcamentoVersao" },
-      "description": "Histórico imutável de versões de orçamento (RN07)."
+      "description": "Histórico imutável de versões de preço (RN02 / RN10)."
     },
     "/artesaos/{uid}/pedidos/{pedidoId}/historico/{eventoId}": {
       "schema": { "$ref": "#/entities/HistoricoEvento" },
@@ -306,7 +321,7 @@
     },
     "/slugs/{slug}": {
       "schema": { "$ref": "#/entities/SlugReserva" },
-      "description": "Registro único de slug para impedir sobrescrita."
+      "description": "Registro único de slug para impedir sobrescrita (RT-SLUG)."
     }
   }
 }

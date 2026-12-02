@@ -14,6 +14,7 @@ import {
 } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
+import { normalizarPlano } from '../lib/regras';
 import type { ArtesaoDoc, PerfilPublicoDoc } from '../lib/tipos';
 
 interface AuthContextValue {
@@ -84,7 +85,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubArtesao = onSnapshot(
       doc(db, 'artesaos', user.uid),
       (snap) => {
-        setArtesao(snap.exists() ? (snap.data() as ArtesaoDoc) : null);
+        if (snap.exists()) {
+          const raw = snap.data() as ArtesaoDoc & { plano?: string };
+          setArtesao({
+            ...raw,
+            plano: normalizarPlano(raw.plano),
+          });
+        } else {
+          setArtesao(null);
+        }
         loadedArtesao = true;
         finalizarSePronto();
       },
@@ -98,7 +107,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubPerfil = onSnapshot(
       doc(db, 'perfisPublicos', user.uid),
       (snap) => {
-        setPerfilPublico(snap.exists() ? (snap.data() as PerfilPublicoDoc) : null);
+        if (snap.exists()) {
+          const raw = snap.data() as PerfilPublicoDoc & { plano?: string };
+          setPerfilPublico({
+            ...raw,
+            plano: normalizarPlano(raw.plano),
+          });
+        } else {
+          setPerfilPublico(null);
+        }
         loadedPerfil = true;
         finalizarSePronto();
       },

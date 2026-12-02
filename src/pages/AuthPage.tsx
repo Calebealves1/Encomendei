@@ -54,6 +54,10 @@ export function AuthPage() {
   const hostnameAtual = typeof window !== 'undefined' ? window.location.hostname : '';
 
   useEffect(() => {
+    document.title = 'Entrar — Encomendei';
+  }, []);
+
+  useEffect(() => {
     if (!authPronto || !user || emailVerificado) return;
 
     const verificarAoFocar = () => {

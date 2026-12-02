@@ -1,4 +1,4 @@
-import type { CorDestaque, PlanoId, StatusPedido } from './regras';
+import type { CorDestaque, PlanoId, StatusPedido, TipoContatoCliente } from './regras';
 
 export interface ArtesaoDoc {
   uid: string;
@@ -12,12 +12,24 @@ export interface ArtesaoDoc {
   slug?: string;
   valorHoraPadrao?: number;
   margemPadrao?: number;
-  taxaPlataformaPadrao?: number;
-  percentualIndiretoPadrao?: number;
   plano: PlanoId;
   aceitandoPedidos: boolean;
   uso: number;
   mesReferencia: string;
+  criadoEm: unknown;
+  atualizadoEm: unknown;
+}
+
+export interface ModeloMaterialDoc {
+  id: string;
+  uid: string;
+  nome: string;
+  itens: {
+    id: string;
+    nome: string;
+    quantidade: number;
+    custoUnitario: number;
+  }[];
   criadoEm: unknown;
   atualizadoEm: unknown;
 }
@@ -67,6 +79,7 @@ export interface OrcamentoAtualResumo {
   justificativaAjuste?: string;
   precoFinal?: number;
   valorTotal: number;
+  /** Anotação informativa que não altera o preço (RN02). */
   sinalEntrada?: number;
   validadeDias: number;
   observacoes?: string;
@@ -78,7 +91,10 @@ export interface PedidoDoc {
   uidArtesao: string;
   codigo: string;
   clienteNome: string;
-  clienteEmail: string;
+  contatoTipo?: TipoContatoCliente;
+  contatoValor?: string;
+  /** Campos legados mantidos como opcionais para leitura tolerante de pedidos antigos. */
+  clienteEmail?: string;
   clienteWhatsApp?: string;
   categoria: string;
   titulo: string;
@@ -123,16 +139,14 @@ export interface OrcamentoVersaoDoc {
   valorHora: number;
   custoMaoDeObra?: number;
   custoBase?: number;
-  percentualIndireto?: number;
   percentualMargem?: number;
-  percentualTaxa?: number;
-  descontoValor?: number;
   precoCalculado?: number;
   precoAjustado?: number | null;
   justificativaAjuste?: string;
   precoFinal?: number;
   valorTotal: number;
-  sinalEntrada: number;
+  /** Anotação informativa que não altera o preço (RN02). */
+  sinalEntrada?: number;
   lucroLiquidoEstimado?: number;
   prazoEstimadoDias: number;
   validadeDias: number;

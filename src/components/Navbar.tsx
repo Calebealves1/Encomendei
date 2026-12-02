@@ -14,7 +14,7 @@ export function Navbar() {
           to="/"
           className="font-display text-xl font-semibold tracking-tight text-[#2D254E] whitespace-nowrap shrink-0"
         >
-          Ofício &amp; Medida
+          Encomendei
         </Link>
 
         {/* Zona 2: 4 links concisos */}
@@ -58,7 +58,7 @@ export function Navbar() {
                 to="/a/exemplo-atelie"
                 className="hover:text-[#2D254E] transition-colors whitespace-nowrap shrink-0"
               >
-                Vitrine Exemplo
+                Página de exemplo
               </Link>
               <Link
                 to="/privacidade"

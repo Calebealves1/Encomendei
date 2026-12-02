@@ -1,6 +1,6 @@
 {
-  "name": "Remix Ofício \u0026 Medida",
-  "description": "Plataforma para artesãos e ateliês sob medida: portfólio público, captação de pedidos com LGPD, calculadora de precificação e painel Kanban.",
+  "name": "Encomendei",
+  "description": "Plataforma para MEIs e artesãos que trabalham sob encomenda: página pública com portfólio, formulário de orçamento LGPD, calculadora de preço e painel Kanban.",
   "requestFramePermissions": [],
   "majorCapabilities": []
 }

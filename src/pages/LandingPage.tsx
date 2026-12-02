@@ -1,8 +1,9 @@
+import { useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Check } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { CalculadoraOrcamento } from '../components/CalculadoraOrcamento';
-import { PLANOS, formatarMoedaBrl } from '../lib/regras';
+import { MAX_IMAGENS_POR_PEDIDO, PLANOS, formatarMoedaBrl } from '../lib/regras';
 import heroAtelierImg from '../assets/images/atelier_hero_ceramics_1795566421068.jpg';
 import vasePortfolioImg from '../assets/images/portfolio_ceramic_vase_1795566420798.jpg';
 import leatherPortfolioImg from '../assets/images/portfolio_leather_bag_1795566421523.jpg';
@@ -33,6 +34,10 @@ const VITRINE_EXEMPLO = [
 ];
 
 export function LandingPage() {
+  useEffect(() => {
+    document.title = 'Encomendei — Encomendas e Orçamentos Sob Medida';
+  }, []);
+
   return (
     <div className="min-h-screen bg-[#FAF9FC] text-[#2D254E]">
       <Navbar />
@@ -42,29 +47,29 @@ export function LandingPage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-center">
             <p className="text-sm font-medium text-[#728168] mb-4">
-              Para ceramistas, marceneiros, bordadeiras e oficinas autorais
+              Para MEIs e artesãos de costura, crochê, impressão 3D, calçados e oficinas autorais
             </p>
             <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.4rem] font-semibold leading-[1.08] tracking-tight text-[#2D254E] text-balance mb-6">
               Organize encomendas sob medida com preço justo e agenda protegida.
             </h1>
             <p className="text-base sm:text-lg text-[#728168] leading-relaxed max-w-xl mb-8">
-              Publique sua vitrine em <span className="font-mono text-sm text-[#2D254E]">/a/seu-atelie</span>,
-              receba pedidos com fotos e consentimento LGPD sem o cliente precisar criar conta,
-              calcule orçamentos versionados e acompanhe cada peça no Kanban.
+              Publique sua página em <span className="font-mono text-sm text-[#2D254E]">/a/seu-atelie</span>,
+              receba pedidos com até {MAX_IMAGENS_POR_PEDIDO} fotos e consentimento LGPD sem o cliente
+              precisar criar conta, calcule orçamentos versionados e acompanhe cada peça no Kanban.
             </p>
             <div className="flex flex-wrap items-center gap-4">
               <Link
                 to="/entrar"
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-lg bg-[#2D254E] text-white text-sm font-semibold hover:bg-[#2D254E]/90 transition-colors"
               >
-                Criar página do ateliê
+                Criar página pública
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
                 to="/a/exemplo-atelie"
                 className="px-5 py-3.5 rounded-lg border border-[#E4DFEC] bg-white text-sm font-medium text-[#2D254E] hover:bg-[#F4F2F7] transition-colors"
               >
-                Ver vitrine de exemplo
+                Ver página de exemplo
               </Link>
             </div>
           </div>
@@ -78,9 +83,9 @@ export function LandingPage() {
                 className="w-full h-full object-cover"
               />
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-[#2D254E]/85 via-[#2D254E]/40 to-transparent p-6 text-white">
-                <p className="text-xs text-white/80">Ofício &amp; Medida</p>
+                <p className="text-xs text-white/80">Encomendei</p>
                 <p className="font-display text-lg font-medium">
-                  Da solicitação inicial à entrega final com histórico auditável.
+                  Da solicitação inicial à entrega final com controle manual e histórico completo.
                 </p>
               </div>
             </div>
@@ -98,7 +103,7 @@ export function LandingPage() {
               Cliente sem cadastro
             </p>
             <p className="text-sm text-[#728168] leading-relaxed">
-              Briefing com medidas, até 5 fotos comprimidas no navegador e aceite LGPD validado no servidor.
+              Briefing com medidas, contato escolhido pelo cliente, até {MAX_IMAGENS_POR_PEDIDO} fotos comprimidas e aceite LGPD.
             </p>
           </div>
           <div className="bg-white p-6">
@@ -116,7 +121,7 @@ export function LandingPage() {
               Kanban com regras
             </p>
             <p className="text-sm text-[#728168] leading-relaxed">
-              Transições validadas entre Novo, Orçamento Enviado, Sem retorno, Aprovado, Produção, Pronto e Entregue.
+              Transições validadas entre Novo, Orçamento Enviado, Sem retorno, Aprovado, Em Produção, Pronto e Entregue.
             </p>
           </div>
           <div className="bg-white p-6">
@@ -131,12 +136,12 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* Vitrine de portfólio */}
+      {/* Portfólio */}
       <section id="vitrine" className="border-t border-[#E4DFEC] bg-white py-16 lg:py-20">
         <div className="max-w-7xl mx-auto px-6">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
             <div>
-              <p className="text-sm font-medium text-[#728168] mb-2">Vitrine do ateliê</p>
+              <p className="text-sm font-medium text-[#728168] mb-2">Minha página</p>
               <h2 className="font-display text-3xl font-semibold text-[#2D254E] text-balance">
                 Mostre peças autorais com prazo e referência de valor
               </h2>
@@ -227,7 +232,7 @@ export function LandingPage() {
                         ? 'Volume ilimitado'
                         : `Até ${plano.limitePedidosMes} pedidos/mês`}
                     </p>
-                    <h3 className="font-display text-2xl font-semibold mb-1">{plano.nome}</h3>
+                    <h3 className="font-display text-2xl font-semibold mb-1">Plano {plano.nome}</h3>
                     <p className={`text-sm mb-5 ${destaque ? 'text-white/75' : 'text-[#728168]'}`}>
                       {plano.subtitulo}
                     </p>
@@ -256,7 +261,7 @@ export function LandingPage() {
                         : 'bg-[#2D254E] text-white hover:bg-[#2D254E]/90'
                     }`}
                   >
-                    Começar com {plano.nome}
+                    Começar no Plano {plano.nome}
                   </Link>
                 </div>
               );
@@ -268,13 +273,13 @@ export function LandingPage() {
       {/* Rodapé limpo */}
       <footer className="border-t border-[#E4DFEC] bg-[#FAF9FC] py-10">
         <div className="max-w-7xl mx-auto px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[#728168]">
-          <p>Ofício &amp; Medida · Gestão artesanal com privacidade e retenção LGPD de 12 meses.</p>
+          <p>Encomendei · Gestão de encomendas sob medida com privacidade e retenção LGPD de 12 meses.</p>
           <div className="flex items-center gap-6">
             <Link to="/privacidade" className="hover:text-[#2D254E] transition-colors">
               Privacidade &amp; LGPD
             </Link>
             <Link to="/a/exemplo-atelie" className="hover:text-[#2D254E] transition-colors">
-              Vitrine Exemplo
+              Página de exemplo
             </Link>
             <Link to="/entrar" className="hover:text-[#2D254E] transition-colors">
               Entrar no painel

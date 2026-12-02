@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Lock, Plus, Trash2 } from 'lucide-react';
+import { BookmarkPlus, Lock, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   DIAS_VALIDADE_ORCAMENTO,
   calcularOrcamentoArtesanal,
@@ -7,6 +7,7 @@ import {
   type CalculadoraResultado,
   type ItemMaterialCalculadora,
 } from '../lib/regras';
+import type { ModeloMaterialDoc } from '../lib/tipos';
 
 export interface DadosOrcamentoGerado {
   itensMateriais: ItemMaterialCalculadora[];
@@ -15,6 +16,7 @@ export interface DadosOrcamentoGerado {
   percentualMargem: number;
   precoAjustado: number | null;
   justificativaAjuste: string;
+  sinalEntrada: number;
   prazoEstimadoDias: number;
   validadeDias: number;
   observacoes: string;
@@ -28,6 +30,7 @@ interface CalculadoraOrcamentoProps {
   itensIniciais?: ItemMaterialCalculadora[];
   precoAjustadoInicial?: number | null;
   justificativaInicial?: string;
+  sinalEntradaInicial?: number;
   prazoInicialDias?: number;
   observacoesIniciais?: string;
   modoCompacto?: boolean;
@@ -36,6 +39,11 @@ interface CalculadoraOrcamentoProps {
   textoBotaoSalvar?: string;
   salvando?: boolean;
   onSalvarOrcamento?: (dados: DadosOrcamentoGerado) => void | Promise<void>;
+  mostrarModelosMateriais?: boolean;
+  ehPremium?: boolean;
+  modelosMateriais?: ModeloMaterialDoc[];
+  onSalvarModeloMaterial?: (nome: string, itens: ItemMaterialCalculadora[]) => Promise<void>;
+  onExcluirModeloMaterial?: (modeloId: string) => Promise<void>;
 }
 
 export function CalculadoraOrcamento({
@@ -45,6 +53,7 @@ export function CalculadoraOrcamento({
   itensIniciais,
   precoAjustadoInicial = null,
   justificativaInicial = '',
+  sinalEntradaInicial = 0,
   prazoInicialDias = 14,
   observacoesIniciais = '',
   modoCompacto = false,
@@ -53,6 +62,11 @@ export function CalculadoraOrcamento({
   textoBotaoSalvar = 'Salvar preço',
   salvando = false,
   onSalvarOrcamento,
+  mostrarModelosMateriais = false,
+  ehPremium = false,
+  modelosMateriais = [],
+  onSalvarModeloMaterial,
+  onExcluirModeloMaterial,
 }: CalculadoraOrcamentoProps) {
   const [itens, setItens] = useState<ItemMaterialCalculadora[]>(
     itensIniciais && itensIniciais.length > 0
@@ -70,9 +84,14 @@ export function CalculadoraOrcamento({
       : ''
   );
   const [justificativaAjuste, setJustificativaAjuste] = useState<string>(justificativaInicial);
+  const [sinalEntrada, setSinalEntrada] = useState<number>(sinalEntradaInicial);
   const [prazoEstimadoDias, setPrazoEstimadoDias] = useState<number>(prazoInicialDias);
   const [observacoes, setObservacoes] = useState<string>(observacoesIniciais);
   const [erroValidacao, setErroValidacao] = useState<string | null>(null);
+
+  const [nomeNovoModelo, setNomeNovoModelo] = useState('');
+  const [salvandoModelo, setSalvandoModelo] = useState(false);
+  const [avisoModelo, setAvisoModelo] = useState<string | null>(null);
 
   const precoAjustadoNumero = useMemo(() => {
     const limpo = precoAjustadoTexto.trim().replace(',', '.');
@@ -123,6 +142,43 @@ export function CalculadoraOrcamento({
     setItens((prev) => prev.filter((it) => it.id !== id));
   };
 
+  const handleSalvarModelo = async () => {
+    if (!ehPremium || !onSalvarModeloMaterial || bloqueado) return;
+    setAvisoModelo(null);
+    const nomeLimpo = nomeNovoModelo.trim().slice(0, 60);
+    if (nomeLimpo.length < 2) {
+      setAvisoModelo('Informe um nome com ao menos 2 caracteres para o modelo.');
+      return;
+    }
+    if (itens.length === 0) {
+      setAvisoModelo('Adicione ao menos 1 material antes de salvar o modelo.');
+      return;
+    }
+    setSalvandoModelo(true);
+    try {
+      await onSalvarModeloMaterial(nomeLimpo, itens);
+      setNomeNovoModelo('');
+      setAvisoModelo(`Modelo "${nomeLimpo}" salvo para reutilização.`);
+    } catch {
+      setAvisoModelo('Não foi possível salvar o modelo de materiais.');
+    } finally {
+      setSalvandoModelo(false);
+    }
+  };
+
+  const aplicarModeloMaterial = (modelo: ModeloMaterialDoc) => {
+    if (bloqueado) return;
+    setItens(
+      modelo.itens.map((it, idx) => ({
+        id: `mat-${Date.now()}-${idx}`,
+        nome: it.nome,
+        quantidade: it.quantidade,
+        custoUnitario: it.custoUnitario,
+      }))
+    );
+    setAvisoModelo(`Modelo "${modelo.nome}" aplicado à lista de materiais.`);
+  };
+
   const handleSalvar = async () => {
     setErroValidacao(null);
     if (bloqueado || !onSalvarOrcamento) return;
@@ -146,12 +202,15 @@ export function CalculadoraOrcamento({
       percentualMargem: Math.max(0, Math.min(300, Number(percentualMargem) || 0)),
       precoAjustado: precoAjustadoNumero,
       justificativaAjuste: precoAjustadoNumero !== null ? justLimpa.slice(0, 500) : '',
+      sinalEntrada: Math.max(0, Math.min(1000000, Number(sinalEntrada) || 0)),
       prazoEstimadoDias: Math.max(1, Math.min(365, Math.round(Number(prazoEstimadoDias) || 14))),
       validadeDias: DIAS_VALIDADE_ORCAMENTO,
       observacoes: observacoes.trim().slice(0, 1000),
       resultado,
     });
   };
+
+  const sinalSeguro = Math.max(0, Number(sinalEntrada) || 0);
 
   return (
     <div className={`grid gap-6 ${modoCompacto ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'}`}>
@@ -163,7 +222,7 @@ export function CalculadoraOrcamento({
           </div>
         )}
 
-        {/* Mão de obra e margem */}
+        {/* Mão de obra e margem (RN02) */}
         <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-4">
           <h3 className="font-display text-base font-semibold text-[#2D254E]">
             Mão de obra e margem
@@ -216,8 +275,8 @@ export function CalculadoraOrcamento({
         </div>
 
         {/* Lista de materiais */}
-        <div className="bg-white border border-[#E4DFEC] rounded-xl p-5">
-          <div className="flex items-center justify-between gap-4 mb-4">
+        <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-4">
             <div>
               <h3 className="font-display text-base font-semibold text-[#2D254E]">
                 Materiais
@@ -238,7 +297,7 @@ export function CalculadoraOrcamento({
             )}
           </div>
 
-          <div className="grid grid-cols-12 gap-2 text-[11px] font-medium text-[#728168] px-1 mb-1.5">
+          <div className="grid grid-cols-12 gap-2 text-[11px] font-medium text-[#728168] px-1">
             <span className="col-span-6">Nome</span>
             <span className="col-span-2">Qtd.</span>
             <span className="col-span-3">Unitário (R$)</span>
@@ -293,16 +352,99 @@ export function CalculadoraOrcamento({
               </div>
             ))}
           </div>
+
+          {mostrarModelosMateriais && (
+            <div className="pt-4 border-t border-[#E4DFEC] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#2D254E] flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[#D065D6]" />
+                  Modelos de materiais reutilizáveis
+                </span>
+                {!ehPremium && (
+                  <span className="text-[11px] font-medium text-[#728168] flex items-center gap-1">
+                    <Lock className="w-3 h-3" />
+                    Plano Premium
+                  </span>
+                )}
+              </div>
+
+              {!ehPremium ? (
+                <p className="text-xs text-[#728168] bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg px-3 py-2.5">
+                  Salve kits frequentes de materiais para preencher orçamentos em um clique no Plano Premium.
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {avisoModelo && (
+                    <p className="text-xs bg-[#FAF9FC] border border-[#E4DFEC] text-[#2D254E] px-3 py-2 rounded-lg">
+                      {avisoModelo}
+                    </p>
+                  )}
+
+                  {modelosMateriais.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {modelosMateriais.map((modelo) => (
+                        <div
+                          key={modelo.id}
+                          className="inline-flex items-center gap-1.5 bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg pl-2.5 pr-1.5 py-1 text-xs"
+                        >
+                          <button
+                            type="button"
+                            disabled={bloqueado}
+                            onClick={() => aplicarModeloMaterial(modelo)}
+                            className="font-medium text-[#2D254E] hover:text-[#D065D6] disabled:opacity-50 cursor-pointer"
+                          >
+                            {modelo.nome} ({modelo.itens.length})
+                          </button>
+                          {onExcluirModeloMaterial && !bloqueado && (
+                            <button
+                              type="button"
+                              onClick={() => void onExcluirModeloMaterial(modelo.id)}
+                              aria-label={`Excluir modelo ${modelo.nome}`}
+                              className="p-1 text-[#728168] hover:text-red-600 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {!bloqueado && onSalvarModeloMaterial && (
+                    <div className="flex flex-wrap gap-2">
+                      <input
+                        type="text"
+                        maxLength={60}
+                        value={nomeNovoModelo}
+                        onChange={(e) => setNomeNovoModelo(e.target.value)}
+                        placeholder="Nome do modelo (ex.: Kit amigurumi padrão)"
+                        className="flex-1 min-w-[200px] px-3 py-1.5 text-xs bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6]"
+                      />
+                      <button
+                        type="button"
+                        disabled={salvandoModelo}
+                        onClick={handleSalvarModelo}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D254E] text-white text-xs font-medium hover:bg-[#2D254E]/90 disabled:opacity-50 cursor-pointer"
+                      >
+                        <BookmarkPlus className="w-3.5 h-3.5" />
+                        {salvandoModelo ? 'Salvando...' : 'Salvar modelo'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Ajuste manual opcional e justificativa obrigatória (RN02) */}
+        {/* Ajuste manual opcional e sinal informativo (RN02) */}
         <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-4">
           <div>
             <h3 className="font-display text-base font-semibold text-[#2D254E]">
-              Preço ajustado (opcional)
+              Preço ajustado e anotação de sinal
             </h3>
             <p className="text-xs text-[#728168]">
-              Se informar um preço diferente do calculado, a justificativa é obrigatória.
+              Se informar um preço diferente do calculado, a justificativa é obrigatória. O sinal é apenas informativo e não altera o preço.
             </p>
           </div>
 
@@ -318,7 +460,7 @@ export function CalculadoraOrcamento({
                 disabled={bloqueado}
                 value={precoAjustadoTexto}
                 onChange={(e) => setPrecoAjustadoTexto(e.target.value)}
-                placeholder="Deixe vazio para usar o calculado"
+                placeholder="Vazio = usar calculado"
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60 focus:outline-none focus:border-[#D065D6]"
               />
             </label>
@@ -339,38 +481,55 @@ export function CalculadoraOrcamento({
             </label>
           </div>
 
-          {onSalvarOrcamento && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-4 border-t border-[#E4DFEC]">
-              <label className="block">
-                <span className="block text-xs font-medium text-[#728168] mb-1">
-                  Prazo estimado (dias)
-                </span>
-                <input
-                  type="number"
-                  min={1}
-                  max={365}
-                  disabled={bloqueado}
-                  value={prazoEstimadoDias}
-                  onChange={(e) => setPrazoEstimadoDias(Number(e.target.value))}
-                  className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60"
-                />
-              </label>
-              <label className="block sm:col-span-2">
-                <span className="block text-xs font-medium text-[#728168] mb-1">
-                  Observações internas desta versão (opcional)
-                </span>
-                <input
-                  type="text"
-                  maxLength={1000}
-                  disabled={bloqueado}
-                  value={observacoes}
-                  onChange={(e) => setObservacoes(e.target.value)}
-                  placeholder="Ex.: Inclui ferragens reforçadas e embalagem."
-                  className="w-full px-3 py-2 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60 focus:outline-none focus:border-[#D065D6]"
-                />
-              </label>
-            </div>
-          )}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-3 border-t border-[#E4DFEC]">
+            <label className="block">
+              <span className="block text-xs font-medium text-[#728168] mb-1">
+                Sinal de entrada (R$ — informativo)
+              </span>
+              <input
+                type="number"
+                min={0}
+                step="1"
+                disabled={bloqueado}
+                value={sinalEntrada}
+                onChange={(e) => setSinalEntrada(Number(e.target.value))}
+                className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60 focus:outline-none focus:border-[#D065D6]"
+              />
+            </label>
+
+            {onSalvarOrcamento && (
+              <>
+                <label className="block">
+                  <span className="block text-xs font-medium text-[#728168] mb-1">
+                    Prazo estimado (dias)
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    disabled={bloqueado}
+                    value={prazoEstimadoDias}
+                    onChange={(e) => setPrazoEstimadoDias(Number(e.target.value))}
+                    className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-xs font-medium text-[#728168] mb-1">
+                    Observações desta versão
+                  </span>
+                  <input
+                    type="text"
+                    maxLength={1000}
+                    disabled={bloqueado}
+                    value={observacoes}
+                    onChange={(e) => setObservacoes(e.target.value)}
+                    placeholder="Opcional"
+                    className="w-full px-3 py-2 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60 focus:outline-none focus:border-[#D065D6]"
+                  />
+                </label>
+              </>
+            )}
+          </div>
 
           {erroValidacao && (
             <p className="text-xs bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg">
@@ -438,10 +597,18 @@ export function CalculadoraOrcamento({
                 {formatarMoedaBrl(resultado.lucroLiquidoEstimado)} ({resultado.margemRealPercentual}%)
               </span>
             </div>
+            {sinalSeguro > 0 && (
+              <div className="flex justify-between gap-4 pt-2 border-t border-white/15 text-xs">
+                <span className="text-white/75">Sinal anotado (informativo)</span>
+                <span className="font-mono tabular-nums text-white">
+                  {formatarMoedaBrl(sinalSeguro)}
+                </span>
+              </div>
+            )}
           </div>
 
           <p className="text-xs text-white/70 leading-relaxed">
-            Validade padrão de {DIAS_VALIDADE_ORCAMENTO} dias a partir do envio externo pelo artesão. O sistema não envia mensagens ao cliente.
+            Validade padrão de {DIAS_VALIDADE_ORCAMENTO} dias a partir do envio externo pelo artesão. Controle manual • o sistema não envia mensagens.
           </p>
 
           {onSalvarOrcamento && !bloqueado && (
