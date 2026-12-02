@@ -104,10 +104,10 @@ export function LandingPage() {
           <div className="bg-white p-6">
             <p className="text-xs font-medium text-[#728168] mb-1">02. Precificação real</p>
             <p className="font-display text-lg font-semibold text-[#2D254E] mb-2">
-              Orçamentos em versões
+              Preço calculado em versões
             </p>
             <p className="text-sm text-[#728168] leading-relaxed">
-              Calcule insumos, horas de bancada, custos indiretos, taxas e margem preservando cada revisão.
+              Calcule mão de obra, materiais e margem com histórico de versões e ajuste justificado.
             </p>
           </div>
           <div className="bg-white p-6">
@@ -116,7 +116,7 @@ export function LandingPage() {
               Kanban com regras
             </p>
             <p className="text-sm text-[#728168] leading-relaxed">
-              Transições validadas entre Novo, Orçamento, Aprovado, Produção, Pronto e Entregue.
+              Transições validadas entre Novo, Orçamento Enviado, Sem retorno, Aprovado, Produção, Pronto e Entregue.
             </p>
           </div>
           <div className="bg-white p-6">
@@ -125,7 +125,7 @@ export function LandingPage() {
               Limite mensal automático
             </p>
             <p className="text-sm text-[#728168] leading-relaxed">
-              Contagem no fuso America/Bahia pausa novos pedidos quando a cota do mês é atingida.
+              Plano Free com até 10 pedidos/mês no fuso America/Bahia e zero comissão sobre vendas.
             </p>
           </div>
         </div>
@@ -189,10 +189,10 @@ export function LandingPage() {
           <div className="max-w-2xl mb-10">
             <p className="text-sm font-medium text-[#728168] mb-2">Calculadora de precificação</p>
             <h2 className="font-display text-3xl font-semibold text-[#2D254E] text-balance mb-3">
-              Teste o cálculo de margem e sinal antes de enviar uma proposta
+              Teste o cálculo de mão de obra, materiais e margem
             </h2>
             <p className="text-sm text-[#728168] leading-relaxed">
-              Simule materiais, horas trabalhadas, custos indiretos e taxa de pagamento em tempo real.
+              Simule horas trabalhadas, materiais, margem e eventual ajuste manual em tempo real.
             </p>
           </div>
           <CalculadoraOrcamento />
@@ -203,15 +203,15 @@ export function LandingPage() {
       <section id="planos" className="border-t border-[#E4DFEC] bg-white py-16 lg:py-20">
         <div className="max-w-7xl mx-auto px-6">
           <div className="max-w-2xl mb-10">
-            <p className="text-sm font-medium text-[#728168] mb-2">Planos mensais</p>
+            <p className="text-sm font-medium text-[#728168] mb-2">Assinatura simples, zero comissão</p>
             <h2 className="font-display text-3xl font-semibold text-[#2D254E] text-balance">
               Limites transparentes para cada ritmo de produção
             </h2>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl">
             {Object.values(PLANOS).map((plano) => {
-              const destaque = plano.id === 'atelie';
+              const destaque = plano.id === 'premium';
               return (
                 <div
                   key={plano.id}

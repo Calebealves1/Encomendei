@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { deleteUser } from 'firebase/auth';
 import {
@@ -17,8 +17,12 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AlertCircle,
+  Ban,
   Calculator,
+  Clock,
   Copy,
+  CopyPlus,
   ExternalLink,
   FolderKanban,
   ImagePlus,
@@ -27,30 +31,38 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { auth, db, handleFirestoreError, registrarErroFirestore, OperationType } from '../lib/firebase';
 import { useAuth } from '../hooks/useAuth';
 import { comprimirImagemNoNavegador } from '../lib/imagens';
 import {
-  PLANOS,
-  STATUS_KANBAN_ATIVOS,
-  STATUS_TERMINAIS,
+  MENSAGEM_TRANSICAO_BLOQUEADA,
+  TODOS_STATUS,
+  diasRestantesValidade,
   ehStatusTerminal,
   estaElegivelParaExpurgo,
+  estaOrcamentoExpirado,
+  extrairTimestampMs,
   formatarDataBr,
   formatarMoedaBrl,
   normalizarSlug,
+  normalizarStatusLegado,
   obterMesReferenciaBahia,
+  obterPlanoConfig,
+  podeTransicionarStatus,
   validarSlug,
   verificarLimitePlano,
   type CorDestaque,
+  type StatusPedido,
 } from '../lib/regras';
 import type { ItemPortfolioDoc, PedidoDoc, UsoMensalDoc } from '../lib/tipos';
 import { CalculadoraOrcamento } from '../components/CalculadoraOrcamento';
 import { ModalDetalhePedido } from '../components/ModalDetalhePedido';
 
-type AbaPainel = 'pedidos' | 'portfolio' | 'calculadora' | 'configuracoes';
+type AbaPainel = 'pedidos' | 'semRetornoCancelados' | 'portfolio' | 'calculadora' | 'configuracoes';
 
 const CORES_PALETA: { hex: CorDestaque; nome: string }[] = [
   { hex: '#2D254E', nome: 'Ameixa Profunda' },
@@ -67,9 +79,21 @@ export function PainelArtesao() {
   const [portfolio, setPortfolio] = useState<ItemPortfolioDoc[]>([]);
   const [historicoUso, setHistoricoUso] = useState<UsoMensalDoc[]>([]);
   const [buscaPedido, setBuscaPedido] = useState('');
-  const [mostrarEncerrados, setMostrarEncerrados] = useState(false);
+  const [filtroStatus, setFiltroStatus] = useState<'todos' | StatusPedido>('todos');
+  const [filtroPrazo, setFiltroPrazo] = useState<'todos' | 'comPrazo' | 'atrasados' | 'semPrazo'>('todos');
   const [pedidoSelecionadoId, setPedidoSelecionadoId] = useState<string | null>(null);
   const [avisoCopiaSlug, setAvisoCopiaSlug] = useState(false);
+
+  // Interações Kanban (drag & drop, bloqueio de transição, cancelamento, clonagem, Premium)
+  const [pedidoArrastadoId, setPedidoArrastadoId] = useState<string | null>(null);
+  const [avisoKanban, setAvisoKanban] = useState<{ tipo: 'erro' | 'info'; texto: string } | null>(null);
+  const [cancelamentoPendente, setCancelamentoPendente] = useState<PedidoDoc | null>(null);
+  const [motivoCancelamentoModal, setMotivoCancelamentoModal] = useState('');
+  const [salvandoCancelamento, setSalvandoCancelamento] = useState(false);
+  const [clonandoId, setClonandoId] = useState<string | null>(null);
+  const [erroClonagem, setErroClonagem] = useState<string | null>(null);
+  const [modalPremiumAberto, setModalPremiumAberto] = useState(false);
+  const expiradosProcessadosRef = useRef<Set<string>>(new Set());
 
   // Onboarding
   const [onbNomeAtelie, setOnbNomeAtelie] = useState('');
@@ -85,6 +109,7 @@ export function PainelArtesao() {
   const [pubEspecialidade, setPubEspecialidade] = useState('');
   const [pubCidade, setPubCidade] = useState('');
   const [pubBio, setPubBio] = useState('');
+  const [pubFotoBase64, setPubFotoBase64] = useState('');
   const [pubPrazo, setPubPrazo] = useState(14);
   const [pubAtivo, setPubAtivo] = useState(true);
   const [pubCor, setPubCor] = useState<CorDestaque>('#2D254E');
@@ -122,6 +147,7 @@ export function PainelArtesao() {
       setPubEspecialidade(perfilPublico.especialidade);
       setPubCidade(perfilPublico.cidadeUf || '');
       setPubBio(perfilPublico.bio || '');
+      setPubFotoBase64(perfilPublico.fotoBase64 || '');
       setPubPrazo(perfilPublico.prazoMedioDias);
       setPubAtivo(perfilPublico.ativo);
       setPubCor(perfilPublico.corDestaque);
@@ -188,14 +214,72 @@ export function PainelArtesao() {
     };
   }, [authPronto, user, emailVerificado, artesao]);
 
+  // RN07: expiração automática de orçamentos após 7 dias em "Orçamento Enviado" -> "Sem retorno"
+  useEffect(() => {
+    if (!authPronto || !user || !emailVerificado || !artesao || pedidos.length === 0) return;
+
+    const agoraMs = Date.now();
+    const candidatos = pedidos.filter((p) => {
+      const st = normalizarStatusLegado(p.status);
+      return (
+        !expiradosProcessadosRef.current.has(p.id) &&
+        estaOrcamentoExpirado(st, p.orcamentoEnviadoEm, agoraMs)
+      );
+    });
+
+    if (candidatos.length === 0) return;
+
+    const expirar = async () => {
+      for (const ped of candidatos) {
+        expiradosProcessadosRef.current.add(ped.id);
+        const pathPedido = `artesaos/${user.uid}/pedidos/${ped.id}`;
+        try {
+          const batch = writeBatch(db);
+          batch.update(doc(db, 'artesaos', user.uid, 'pedidos', ped.id), {
+            status: 'Sem retorno',
+            atualizadoEm: serverTimestamp(),
+          });
+          batch.set(
+            doc(collection(db, 'artesaos', user.uid, 'pedidos', ped.id, 'historico')),
+            {
+              tipo: 'status',
+              descricao: 'Orçamento expirou após 7 dias sem resposta do cliente (RN07).',
+              autor: 'sistema',
+              criadoEm: serverTimestamp(),
+            }
+          );
+          await batch.commit();
+        } catch (err) {
+          expiradosProcessadosRef.current.delete(ped.id);
+          registrarErroFirestore(err, OperationType.UPDATE, pathPedido);
+        }
+      }
+    };
+
+    void expirar();
+  }, [authPronto, user, emailVerificado, artesao, pedidos]);
+
   const pedidoSelecionado = useMemo(
     () => pedidos.find((p) => p.id === pedidoSelecionadoId) || null,
     [pedidos, pedidoSelecionadoId]
   );
 
+  const hojeIso = useMemo(() => new Date().toISOString().split('T')[0], []);
+
   const pedidosFiltrados = useMemo(() => {
     const termo = buscaPedido.trim().toLowerCase();
     return pedidos.filter((p) => {
+      const st = normalizarStatusLegado(p.status);
+      if (filtroStatus !== 'todos' && st !== filtroStatus) return false;
+
+      const prazoRef = p.dataEntregaPrevista || p.prazoDesejadoTexto || '';
+      if (filtroPrazo === 'comPrazo' && !prazoRef) return false;
+      if (filtroPrazo === 'semPrazo' && prazoRef) return false;
+      if (filtroPrazo === 'atrasados') {
+        if (!prazoRef || ehStatusTerminal(st)) return false;
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(prazoRef) || prazoRef >= hojeIso) return false;
+      }
+
       if (!termo) return true;
       return (
         p.codigo.toLowerCase().includes(termo) ||
@@ -204,7 +288,7 @@ export function PainelArtesao() {
         p.categoria.toLowerCase().includes(termo)
       );
     });
-  }, [pedidos, buscaPedido]);
+  }, [pedidos, buscaPedido, filtroStatus, filtroPrazo, hojeIso]);
 
   if (!authPronto) {
     return (
@@ -313,9 +397,13 @@ export function PainelArtesao() {
         especialidade: especialidadeLimpa,
         cidadeUf: onbCidade.trim().slice(0, 60),
         bio: '',
+        fotoBase64: '',
         prazoMedioDias: 15,
         aceitandoPedidos: true,
         ativo: true,
+        plano: 'gratuito',
+        mesContagem: mesAtual,
+        pedidosNoMes: 0,
         corDestaque: '#2D254E',
         categorias: [especialidadeLimpa.slice(0, 40)],
         criadoEm: serverTimestamp(),
@@ -456,21 +544,186 @@ export function PainelArtesao() {
 
   const mesAtualBahia = obterMesReferenciaBahia();
   const usoArmazenado = artesao.mesReferencia === mesAtualBahia ? artesao.uso : 0;
+  const usoPerfilMes =
+    perfilPublico.mesContagem === mesAtualBahia && typeof perfilPublico.pedidosNoMes === 'number'
+      ? perfilPublico.pedidosNoMes
+      : 0;
   const pedidosMesAtualCount = pedidos.filter((p) => {
-    const raw = p.criadoEm as { toDate?: () => Date; seconds?: number } | Date | null | undefined;
-    let dataPedido: Date | null = null;
-    if (raw && typeof (raw as { toDate?: () => Date }).toDate === 'function') {
-      dataPedido = (raw as { toDate: () => Date }).toDate();
-    } else if (raw instanceof Date) {
-      dataPedido = raw;
-    } else if (raw && typeof (raw as { seconds?: number }).seconds === 'number') {
-      dataPedido = new Date((raw as { seconds: number }).seconds * 1000);
-    }
-    return dataPedido ? obterMesReferenciaBahia(dataPedido) === mesAtualBahia : false;
+    const ms = extrairTimestampMs(p.criadoEm);
+    return ms ? obterMesReferenciaBahia(new Date(ms)) === mesAtualBahia : false;
   }).length;
-  const usoExibido = Math.max(usoArmazenado, pedidosMesAtualCount);
+  const usoExibido = Math.max(usoArmazenado, usoPerfilMes, pedidosMesAtualCount);
   const checagemPlano = verificarLimitePlano(artesao.plano, usoExibido);
-  const planoInfo = PLANOS[artesao.plano];
+  const planoInfo = obterPlanoConfig(artesao.plano);
+  const atingiuLimitePlano = !artesao.aceitandoPedidos || checagemPlano.atingiuLimite;
+
+  const executarMudancaStatus = async (
+    ped: PedidoDoc,
+    novoStatus: StatusPedido,
+    motivoCanc?: string
+  ) => {
+    setAvisoKanban(null);
+    const statusAtual = normalizarStatusLegado(ped.status);
+    if (statusAtual === novoStatus) return;
+
+    if (!podeTransicionarStatus(statusAtual, novoStatus)) {
+      setAvisoKanban({ tipo: 'erro', texto: MENSAGEM_TRANSICAO_BLOQUEADA });
+      return;
+    }
+
+    if (novoStatus === 'Cancelado') {
+      const motivoLimpo = (motivoCanc ?? '').trim();
+      if (motivoLimpo.length < 3) {
+        setCancelamentoPendente(ped);
+        setMotivoCancelamentoModal('');
+        return;
+      }
+    }
+
+    const pathPedido = `artesaos/${user.uid}/pedidos/${ped.id}`;
+    try {
+      const batch = writeBatch(db);
+      const pedidoRef = doc(db, 'artesaos', user.uid, 'pedidos', ped.id);
+      const payloadUpdate: Record<string, unknown> = {
+        status: novoStatus,
+        atualizadoEm: serverTimestamp(),
+      };
+
+      if (novoStatus === 'Cancelado') {
+        payloadUpdate.motivoCancelamento = (motivoCanc ?? '').trim().slice(0, 500);
+        payloadUpdate.encerradoEm = serverTimestamp();
+      } else if (ehStatusTerminal(novoStatus)) {
+        payloadUpdate.encerradoEm = serverTimestamp();
+      } else if (novoStatus === 'Orçamento Enviado') {
+        payloadUpdate.orcamentoEnviadoEm = serverTimestamp();
+      }
+
+      batch.update(pedidoRef, payloadUpdate);
+
+      const descHist =
+        novoStatus === 'Cancelado'
+          ? `Pedido cancelado (de "${statusAtual}" para "Cancelado"). Motivo: ${(motivoCanc ?? '').trim().slice(0, 200)}`
+          : `Status alterado de "${statusAtual}" para "${novoStatus}".`;
+
+      batch.set(doc(collection(db, 'artesaos', user.uid, 'pedidos', ped.id, 'historico')), {
+        tipo: 'status',
+        descricao: descHist.slice(0, 300),
+        autor: 'artesao',
+        criadoEm: serverTimestamp(),
+      });
+
+      await batch.commit();
+      setCancelamentoPendente(null);
+      setMotivoCancelamentoModal('');
+      setAvisoKanban({
+        tipo: 'info',
+        texto: `Pedido ${ped.codigo} movido para "${novoStatus}".`,
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, pathPedido);
+    }
+  };
+
+  const handleClonarPedido = async (origem: PedidoDoc) => {
+    setErroClonagem(null);
+    setAvisoKanban(null);
+
+    if (!checagemPlano.permitido) {
+      const msgLimite =
+        'Limite mensal de 10 pedidos atingido no plano Free. Migre para o Premium para criar novos pedidos neste mês.';
+      setErroClonagem(msgLimite);
+      setAvisoKanban({ tipo: 'erro', texto: msgLimite });
+      return;
+    }
+
+    setClonandoId(origem.id);
+    try {
+      const mesRef = mesAtualBahia.replace('-', '');
+      const sufixoCodigo = Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, '0');
+      const novoCodigo = `PED-${mesRef}-${sufixoCodigo}`;
+
+      const novoPedidoRef = doc(collection(db, 'artesaos', user.uid, 'pedidos'));
+      const historicoRef = doc(
+        collection(db, 'artesaos', user.uid, 'pedidos', novoPedidoRef.id, 'historico')
+      );
+      const batch = writeBatch(db);
+
+      batch.set(novoPedidoRef, {
+        uidArtesao: user.uid,
+        codigo: novoCodigo,
+        clienteNome: origem.clienteNome,
+        clienteEmail: origem.clienteEmail,
+        clienteWhatsApp: origem.clienteWhatsApp || '',
+        categoria: origem.categoria,
+        titulo: origem.titulo,
+        descricao: origem.descricao,
+        cor: origem.cor || '',
+        tamanho: origem.tamanho || origem.medidas || '',
+        medidas: origem.medidas || origem.tamanho || '',
+        orcamentoClienteDesejado: null,
+        prazoDesejadoTexto: origem.prazoDesejadoTexto || '',
+        status: 'Novo',
+        consentimentoLgpd: true,
+        consentimentoEm: serverTimestamp(),
+        consentimentoVersao: origem.consentimentoVersao || '1.0',
+        prazoEstimadoDias: null,
+        dataEntregaPrevista: null,
+        orcamentoEnviadoEm: null,
+        pedidoOrigemId: origem.id,
+        pedidoOrigemCodigo: origem.codigo,
+        notasInternas: origem.notasInternas || '',
+        orcamentoAtual: null,
+        totalImagens: 0,
+        criadoEm: serverTimestamp(),
+        atualizadoEm: serverTimestamp(),
+        encerradoEm: null,
+      });
+
+      batch.set(historicoRef, {
+        tipo: 'criacao',
+        descricao: `Novo pedido criado a partir de ${origem.codigo} (RN11).`,
+        autor: 'artesao',
+        criadoEm: serverTimestamp(),
+      });
+
+      batch.update(doc(db, 'perfisPublicos', user.uid), {
+        mesContagem: mesAtualBahia,
+        pedidosNoMes: usoPerfilMes + 1,
+        ultimoPedidoId: novoPedidoRef.id,
+        atualizadoEm: serverTimestamp(),
+      });
+
+      await batch.commit();
+      setPedidoSelecionadoId(novoPedidoRef.id);
+      setAba('pedidos');
+      setAvisoKanban({
+        tipo: 'info',
+        texto: `Novo pedido ${novoCodigo} criado em "Novo" a partir de ${origem.codigo}.`,
+      });
+    } catch (err) {
+      const info = registrarErroFirestore(err, OperationType.CREATE, `artesaos/${user.uid}/pedidos`);
+      const msgErro =
+        info.error.includes('permission-denied') || info.error.includes('Missing or insufficient permissions')
+          ? 'Não foi possível criar o novo pedido: verifique se a cota mensal do plano Free ainda está disponível.'
+          : 'Não foi possível criar o novo pedido agora.';
+      setErroClonagem(msgErro);
+      setAvisoKanban({ tipo: 'erro', texto: msgErro });
+    } finally {
+      setClonandoId(null);
+    }
+  };
+
+  const handleFotoPerfil = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const comp = await comprimirImagemNoNavegador(file, 640, 0.75);
+      setPubFotoBase64(comp.dataBase64);
+    } catch (err) {
+      setPubMensagem(err instanceof Error ? err.message : 'Erro ao processar foto.');
+    }
+  };
 
   const handleSalvarPerfilPublico = async (e: FormEvent) => {
     e.preventDefault();
@@ -526,6 +779,7 @@ export function PainelArtesao() {
         especialidade: espLimpa,
         cidadeUf: pubCidade.trim().slice(0, 60),
         bio: pubBio.trim().slice(0, 600),
+        fotoBase64: pubFotoBase64,
         prazoMedioDias: Math.max(1, Math.min(365, Math.round(Number(pubPrazo) || 14))),
         ativo: pubAtivo,
         corDestaque: pubCor,
@@ -758,6 +1012,13 @@ export function PainelArtesao() {
   };
 
   const urlPublicaRelativa = `/a/${perfilPublico.slug}`;
+  const semRetornoPedidos = pedidos.filter(
+    (p) => normalizarStatusLegado(p.status) === 'Sem retorno'
+  );
+  const canceladosPedidos = pedidos.filter(
+    (p) => normalizarStatusLegado(p.status) === 'Cancelado'
+  );
+  const colunasVisiveis = filtroStatus === 'todos' ? TODOS_STATUS : [filtroStatus];
 
   return (
     <div className="min-h-screen bg-[#FAF9FC] text-[#2D254E] flex flex-col lg:flex-row">
@@ -771,14 +1032,19 @@ export function PainelArtesao() {
             <p className="text-xs text-[#728168] mt-1 truncate">{artesao.nomeAtelie}</p>
           </div>
 
-          {/* Cota mensal America/Bahia */}
-          <div className="bg-[#FAF9FC] border border-[#E4DFEC] rounded-xl p-3.5 space-y-2">
+          {/* Contador do plano (REQ03 / RN01 / RN06) */}
+          <div className="bg-[#FAF9FC] border border-[#E4DFEC] rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[#728168]">Cota {mesAtualBahia}</span>
-              <span className="font-mono tabular-nums font-semibold text-[#2D254E]">
-                {usoExibido}/{checagemPlano.limite ?? '∞'}
+              <span className="font-medium text-[#2D254E]">Plano {planoInfo.nome}</span>
+              <span className="font-mono tabular-nums text-[11px] text-[#728168]">
+                {mesAtualBahia}
               </span>
             </div>
+            <p className="text-xs font-medium text-[#2D254E]">
+              {checagemPlano.limite !== null
+                ? `${usoExibido} de ${checagemPlano.limite} pedidos neste mês`
+                : `${usoExibido} pedidos neste mês (ilimitado)`}
+            </p>
             <div className="h-1.5 bg-[#E4DFEC] rounded-full overflow-hidden">
               <div
                 className="h-full transition-all"
@@ -786,16 +1052,19 @@ export function PainelArtesao() {
                   width: checagemPlano.limite
                     ? `${Math.min(100, (usoExibido / checagemPlano.limite) * 100)}%`
                     : '25%',
-                  backgroundColor: artesao.aceitandoPedidos && checagemPlano.permitido ? '#94D665' : '#D065D6',
+                  backgroundColor: !atingiuLimitePlano ? '#94D665' : '#D065D6',
                 }}
               />
             </div>
-            <p className="text-[11px] text-[#728168]">
-              Plano {planoInfo.nome} ·{' '}
-              {artesao.aceitandoPedidos && checagemPlano.permitido
-                ? 'Aceitando pedidos'
-                : 'Limite mensal atingido'}
-            </p>
+            {planoInfo.id === 'gratuito' && (
+              <button
+                type="button"
+                onClick={() => setModalPremiumAberto(true)}
+                className="w-full py-1.5 px-3 rounded-lg bg-[#2D254E] text-white text-xs font-semibold hover:bg-[#2D254E]/90 transition-colors cursor-pointer"
+              >
+                Migrar para o Premium
+              </button>
+            )}
           </div>
 
           <nav className="space-y-1">
@@ -809,7 +1078,19 @@ export function PainelArtesao() {
               }`}
             >
               <FolderKanban className="w-4 h-4 shrink-0" />
-              Pedidos ({pedidos.filter((p) => !ehStatusTerminal(p.status)).length})
+              Kanban ({pedidos.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setAba('semRetornoCancelados')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                aba === 'semRetornoCancelados'
+                  ? 'bg-[#2D254E] text-white'
+                  : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
+              }`}
+            >
+              <Clock className="w-4 h-4 shrink-0" />
+              Sem retorno e Cancelados ({semRetornoPedidos.length + canceladosPedidos.length})
             </button>
             <button
               type="button"
@@ -877,6 +1158,7 @@ export function PainelArtesao() {
             <span className="mx-2" aria-hidden="true">/</span>
             <span className="font-medium text-[#2D254E]">
               {aba === 'pedidos' && 'Painel de pedidos (Kanban)'}
+              {aba === 'semRetornoCancelados' && 'Pedidos Sem retorno e Cancelados'}
               {aba === 'portfolio' && 'Página pública e portfólio'}
               {aba === 'calculadora' && 'Calculadora de precificação'}
               {aba === 'configuracoes' && 'Configurações e LGPD'}
@@ -899,38 +1181,98 @@ export function PainelArtesao() {
         </header>
 
         <main className="flex-1 p-6 space-y-6">
+          {/* Aviso de limite atingido (RN06 / REQ07) */}
+          {atingiuLimitePlano && (
+            <div className="bg-[#2D254E] text-white rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <AlertCircle className="w-5 h-5 text-[#D065D6] shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-semibold">
+                    Limite mensal de {checagemPlano.limite ?? 10} pedidos atingido no plano Free
+                  </p>
+                  <p className="text-xs text-white/75 mt-0.5">
+                    Novos pedidos públicos estão bloqueados até o dia 1º do próximo mês.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModalPremiumAberto(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#94D665] text-[#2D254E] text-xs font-semibold hover:bg-[#94D665]/90 cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                Migrar para o Premium
+              </button>
+            </div>
+          )}
+
+          {avisoKanban && (
+            <div
+              className={`rounded-xl px-4 py-3 text-sm flex items-center justify-between gap-3 border ${
+                avisoKanban.tipo === 'erro'
+                  ? 'bg-red-50 border-red-200 text-red-700'
+                  : 'bg-[#94D665]/20 border-[#94D665] text-[#2D254E]'
+              }`}
+            >
+              <span>{avisoKanban.texto}</span>
+              <button
+                type="button"
+                onClick={() => setAvisoKanban(null)}
+                aria-label="Fechar aviso"
+                className="p-1 rounded hover:bg-black/5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+
           {aba === 'pedidos' && (
             <>
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="relative flex-1 min-w-[240px] max-w-md">
+              {/* Barra de filtros por busca, status e prazo (REQ03) */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[220px] max-w-sm">
                   <Search className="w-4 h-4 text-[#728168] absolute left-3.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="search"
                     value={buscaPedido}
                     onChange={(e) => setBuscaPedido(e.target.value)}
-                    placeholder="Buscar por código, cliente ou título..."
+                    placeholder="Buscar por código, cliente ou produto..."
                     className="w-full pl-9 pr-4 py-2 text-sm bg-white border border-[#E4DFEC] rounded-lg focus:outline-none focus:border-[#D065D6]"
                   />
                 </div>
-                <div className="flex items-center gap-1 p-1 bg-[#F4F2F7] rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => setMostrarEncerrados(false)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
-                      !mostrarEncerrados ? 'bg-white text-[#2D254E] shadow-xs' : 'text-[#728168]'
-                    }`}
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <select
+                    aria-label="Filtrar por status"
+                    value={filtroStatus}
+                    onChange={(e) =>
+                      setFiltroStatus(e.target.value as 'todos' | StatusPedido)
+                    }
+                    className="px-3 py-2 text-xs font-medium bg-white border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6]"
                   >
-                    Kanban ativo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMostrarEncerrados(true)}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer ${
-                      mostrarEncerrados ? 'bg-white text-[#2D254E] shadow-xs' : 'text-[#728168]'
-                    }`}
+                    <option value="todos">Todos os status</option>
+                    {TODOS_STATUS.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    aria-label="Filtrar por prazo"
+                    value={filtroPrazo}
+                    onChange={(e) =>
+                      setFiltroPrazo(
+                        e.target.value as 'todos' | 'comPrazo' | 'atrasados' | 'semPrazo'
+                      )
+                    }
+                    className="px-3 py-2 text-xs font-medium bg-white border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6]"
                   >
-                    Encerrados ({pedidosFiltrados.filter((p) => ehStatusTerminal(p.status)).length})
-                  </button>
+                    <option value="todos">Todos os prazos</option>
+                    <option value="comPrazo">Com prazo definido</option>
+                    <option value="atrasados">Prazo vencido</option>
+                    <option value="semPrazo">Sem prazo definido</option>
+                  </select>
                 </div>
               </div>
 
@@ -942,7 +1284,7 @@ export function PainelArtesao() {
                   <p className="text-sm text-[#728168] max-w-md mx-auto">
                     Compartilhe seu link público{' '}
                     <span className="font-mono text-[#2D254E]">{urlPublicaRelativa}</span> com
-                    clientes para receber encomendas com fotos e aceite LGPD diretamente aqui.
+                    clientes para receber pedidos com fotos e aceite LGPD diretamente aqui.
                   </p>
                   <Link
                     to={urlPublicaRelativa}
@@ -951,14 +1293,26 @@ export function PainelArtesao() {
                     Abrir minha página pública
                   </Link>
                 </div>
-              ) : !mostrarEncerrados ? (
-                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6 gap-4 items-start">
-                  {STATUS_KANBAN_ATIVOS.map((colunaStatus) => {
-                    const cards = pedidosFiltrados.filter((p) => p.status === colunaStatus);
+              ) : (
+                <div className="flex gap-4 overflow-x-auto pb-4 items-start">
+                  {colunasVisiveis.map((colunaStatus) => {
+                    const cards = pedidosFiltrados.filter(
+                      (p) => normalizarStatusLegado(p.status) === colunaStatus
+                    );
                     return (
                       <section
                         key={colunaStatus}
-                        className="bg-[#F4F2F7] border border-[#E4DFEC] rounded-xl p-3 space-y-3"
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const droppedId =
+                            pedidoArrastadoId || e.dataTransfer.getData('text/plain');
+                          setPedidoArrastadoId(null);
+                          if (!droppedId) return;
+                          const ped = pedidos.find((x) => x.id === droppedId);
+                          if (ped) void executarMudancaStatus(ped, colunaStatus);
+                        }}
+                        className="min-w-[265px] w-[265px] shrink-0 bg-[#F4F2F7] border border-[#E4DFEC] rounded-xl p-3 space-y-3"
                       >
                         <div className="flex items-center justify-between px-1">
                           <h2 className="text-xs font-semibold text-[#2D254E] truncate">
@@ -970,90 +1324,265 @@ export function PainelArtesao() {
                         </div>
 
                         {cards.length === 0 ? (
-                          <p className="text-xs text-[#728168] px-1 py-4 text-center">
+                          <p className="text-xs text-[#728168] px-1 py-6 text-center">
                             Sem pedidos
                           </p>
                         ) : (
                           <div className="space-y-2.5">
-                            {cards.map((ped) => (
-                              <button
-                                key={ped.id}
-                                type="button"
-                                onClick={() => setPedidoSelecionadoId(ped.id)}
-                                className="w-full text-left bg-white border border-[#E4DFEC] rounded-xl p-3.5 hover:border-[#D065D6] transition-colors space-y-2 cursor-pointer"
-                              >
-                                <div className="flex items-center justify-between gap-2 text-[11px] text-[#728168]">
-                                  <span className="font-mono font-medium text-[#2D254E]">
-                                    {ped.codigo}
-                                  </span>
-                                  <span>{ped.totalImagens} foto(s)</span>
-                                </div>
-                                <p className="text-sm font-semibold text-[#2D254E] line-clamp-2">
-                                  {ped.titulo}
-                                </p>
-                                <p className="text-xs text-[#728168] truncate">
-                                  {ped.clienteNome} · {ped.categoria}
-                                </p>
-                                {ped.orcamentoAtual && (
-                                  <div className="pt-2 border-t border-[#E4DFEC] flex items-center justify-between text-xs">
-                                    <span className="text-[#728168]">
-                                      v{ped.orcamentoAtual.versao}
-                                    </span>
-                                    <span className="font-mono tabular-nums font-semibold text-[#2D254E]">
-                                      {formatarMoedaBrl(ped.orcamentoAtual.valorTotal)}
-                                    </span>
+                            {cards.map((ped) => {
+                              const statusCard = normalizarStatusLegado(ped.status);
+                              const precoCard =
+                                ped.orcamentoAtual?.precoFinal ?? ped.orcamentoAtual?.valorTotal;
+                              const prazoCard =
+                                ped.dataEntregaPrevista || ped.prazoDesejadoTexto || '';
+                              const diasVal =
+                                statusCard === 'Orçamento Enviado'
+                                  ? diasRestantesValidade(ped.orcamentoEnviadoEm)
+                                  : null;
+
+                              return (
+                                <div
+                                  key={ped.id}
+                                  draggable={!ehStatusTerminal(statusCard)}
+                                  onDragStart={(e) => {
+                                    setPedidoArrastadoId(ped.id);
+                                    e.dataTransfer.setData('text/plain', ped.id);
+                                  }}
+                                  onDragEnd={() => setPedidoArrastadoId(null)}
+                                  className="bg-white border border-[#E4DFEC] rounded-xl p-3.5 hover:border-[#D065D6] transition-colors space-y-2.5"
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => setPedidoSelecionadoId(ped.id)}
+                                    className="w-full text-left space-y-1.5 cursor-pointer"
+                                  >
+                                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#728168]">
+                                      <span className="font-mono font-medium text-[#2D254E]">
+                                        {ped.codigo}
+                                      </span>
+                                      {diasVal !== null ? (
+                                        <span className="font-mono text-[#D065D6] font-medium">
+                                          {diasVal}d validade
+                                        </span>
+                                      ) : (
+                                        <span>{ped.totalImagens} foto(s)</span>
+                                      )}
+                                    </div>
+                                    <p className="text-sm font-semibold text-[#2D254E] line-clamp-2">
+                                      {ped.titulo}
+                                    </p>
+                                    <p className="text-xs text-[#728168] truncate">
+                                      {ped.clienteNome}
+                                    </p>
+                                    <p className="text-[11px] font-mono tabular-nums text-[#728168]">
+                                      Prazo:{' '}
+                                      {prazoCard
+                                        ? /^\d{4}-\d{2}-\d{2}$/.test(prazoCard)
+                                          ? formatarDataBr(prazoCard)
+                                          : prazoCard
+                                        : 'A combinar'}
+                                    </p>
+                                    {precoCard !== undefined && (
+                                      <div className="pt-2 border-t border-[#E4DFEC] flex items-center justify-between text-xs">
+                                        <span className="text-[#728168]">
+                                          Preço v{ped.orcamentoAtual?.versao}
+                                        </span>
+                                        <span className="font-mono tabular-nums font-semibold text-[#2D254E]">
+                                          {formatarMoedaBrl(precoCard)}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </button>
+
+                                  {/* Menu rápido de status no card */}
+                                  <div className="pt-1 border-t border-[#E4DFEC]">
+                                    <select
+                                      aria-label={`Alterar status de ${ped.codigo}`}
+                                      value={statusCard}
+                                      onChange={(e) => {
+                                        const destino = e.target.value as StatusPedido;
+                                        void executarMudancaStatus(ped, destino);
+                                      }}
+                                      className="w-full px-2 py-1.5 text-[11px] font-medium bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6] cursor-pointer"
+                                    >
+                                      {TODOS_STATUS.map((stOpt) => (
+                                        <option key={stOpt} value={stOpt}>
+                                          {stOpt}
+                                        </option>
+                                      ))}
+                                    </select>
                                   </div>
-                                )}
-                                {ped.dataEntregaPrevista && (
-                                  <p className="text-[11px] font-mono tabular-nums text-[#728168]">
-                                    Entrega: {formatarDataBr(ped.dataEntregaPrevista)}
-                                  </p>
-                                )}
-                              </button>
-                            ))}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </section>
                     );
                   })}
                 </div>
-              ) : (
-                <div className="bg-white border border-[#E4DFEC] rounded-2xl overflow-hidden">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-[#FAF9FC] border-b border-[#E4DFEC] text-xs text-[#728168]">
-                      <tr>
-                        <th className="px-4 py-3 font-medium">Código</th>
-                        <th className="px-4 py-3 font-medium">Peça</th>
-                        <th className="px-4 py-3 font-medium">Cliente</th>
-                        <th className="px-4 py-3 font-medium">Status</th>
-                        <th className="px-4 py-3 font-medium text-right">Orçamento</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E4DFEC]">
-                      {pedidosFiltrados
-                        .filter((p) => STATUS_TERMINAIS.includes(p.status))
-                        .map((ped) => (
-                          <tr
-                            key={ped.id}
-                            onClick={() => setPedidoSelecionadoId(ped.id)}
-                            className="hover:bg-[#FAF9FC] cursor-pointer"
-                          >
-                            <td className="px-4 py-3 font-mono text-xs">{ped.codigo}</td>
-                            <td className="px-4 py-3 font-medium">{ped.titulo}</td>
-                            <td className="px-4 py-3 text-[#728168]">{ped.clienteNome}</td>
-                            <td className="px-4 py-3 text-xs">{ped.status}</td>
-                            <td className="px-4 py-3 text-right font-mono tabular-nums">
-                              {ped.orcamentoAtual
-                                ? formatarMoedaBrl(ped.orcamentoAtual.valorTotal)
-                                : '—'}
-                            </td>
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
-                </div>
               )}
             </>
+          )}
+
+          {aba === 'semRetornoCancelados' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {/* Coluna Sem retorno (RN07) */}
+              <section className="bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4">
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-[#2D254E]">
+                    Sem retorno ({semRetornoPedidos.length})
+                  </h2>
+                  <p className="text-xs text-[#728168] mt-1">
+                    Orçamentos que passaram de 7 dias sem resposta do cliente (RN07). Você pode reenviar uma nova validade, aprovar, recusar ou cancelar.
+                  </p>
+                </div>
+
+                {semRetornoPedidos.length === 0 ? (
+                  <p className="text-sm text-[#728168] py-4">
+                    Nenhum pedido aguardando retorno expirado.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {semRetornoPedidos.map((ped) => {
+                      const preco = ped.orcamentoAtual?.precoFinal ?? ped.orcamentoAtual?.valorTotal;
+                      return (
+                        <div
+                          key={ped.id}
+                          className="border border-[#E4DFEC] bg-[#FAF9FC] rounded-xl p-4 space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <span className="font-mono text-xs text-[#728168]">
+                                {ped.codigo}
+                              </span>
+                              <h3 className="text-sm font-semibold text-[#2D254E]">
+                                {ped.titulo}
+                              </h3>
+                              <p className="text-xs text-[#728168]">
+                                {ped.clienteNome} · Prazo: {ped.prazoDesejadoTexto || 'A combinar'}
+                              </p>
+                            </div>
+                            {preco !== undefined && (
+                              <span className="font-mono text-sm font-semibold text-[#2D254E]">
+                                {formatarMoedaBrl(preco)}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => executarMudancaStatus(ped, 'Orçamento Enviado')}
+                              className="px-3 py-1.5 rounded-lg bg-[#2D254E] text-white text-xs font-medium cursor-pointer"
+                            >
+                              Orçamento Enviado (nova validade)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => executarMudancaStatus(ped, 'Aprovado')}
+                              className="px-3 py-1.5 rounded-lg bg-[#94D665] text-[#2D254E] text-xs font-semibold cursor-pointer"
+                            >
+                              Aprovar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => executarMudancaStatus(ped, 'Recusado')}
+                              className="px-3 py-1.5 rounded-lg border border-[#E4DFEC] bg-white text-xs text-[#728168] hover:text-[#2D254E] cursor-pointer"
+                            >
+                              Recusar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCancelamentoPendente(ped);
+                                setMotivoCancelamentoModal('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-red-200 bg-white text-xs text-red-700 cursor-pointer"
+                            >
+                              Cancelar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPedidoSelecionadoId(ped.id)}
+                              className="px-3 py-1.5 rounded-lg border border-[#E4DFEC] bg-white text-xs font-medium text-[#2D254E] cursor-pointer"
+                            >
+                              Ver detalhes
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
+              {/* Coluna Cancelados (RN08 / RN11) */}
+              <section className="bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4">
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-[#2D254E]">
+                    Cancelados ({canceladosPedidos.length})
+                  </h2>
+                  <p className="text-xs text-[#728168] mt-1">
+                    Pedidos cancelados com motivo registrado. Estados finais nunca são reabertos (RN11).
+                  </p>
+                </div>
+
+                {canceladosPedidos.length === 0 ? (
+                  <p className="text-sm text-[#728168] py-4">
+                    Nenhum pedido cancelado.
+                  </p>
+                ) : (
+                  <div className="space-y-3">
+                    {canceladosPedidos.map((ped) => (
+                      <div
+                        key={ped.id}
+                        className="border border-[#E4DFEC] bg-[#FAF9FC] rounded-xl p-4 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <span className="font-mono text-xs text-[#728168]">
+                              {ped.codigo}
+                            </span>
+                            <h3 className="text-sm font-semibold text-[#2D254E]">
+                              {ped.titulo}
+                            </h3>
+                            <p className="text-xs text-[#728168]">{ped.clienteNome}</p>
+                            {ped.motivoCancelamento && (
+                              <p className="text-xs text-[#2D254E] mt-1.5">
+                                <span className="text-[#728168]">Motivo:</span>{' '}
+                                {ped.motivoCancelamento}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={clonandoId === ped.id}
+                            onClick={() => handleClonarPedido(ped)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2D254E] text-white text-xs font-semibold hover:bg-[#2D254E]/90 disabled:opacity-50 cursor-pointer"
+                          >
+                            <CopyPlus className="w-3.5 h-3.5" />
+                            {clonandoId === ped.id
+                              ? 'Criando...'
+                              : 'Criar novo pedido a partir deste'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPedidoSelecionadoId(ped.id)}
+                            className="px-3 py-1.5 rounded-lg border border-[#E4DFEC] bg-white text-xs font-medium text-[#2D254E] cursor-pointer"
+                          >
+                            Ver detalhes
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
           )}
 
           {aba === 'portfolio' && (
@@ -1167,6 +1696,40 @@ export function PainelArtesao() {
                       className="w-full px-3.5 py-2 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg"
                     />
                   </label>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="block text-xs font-medium text-[#728168]">
+                    Foto do artesão / ateliê (opcional)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#E4DFEC] bg-[#FAF9FC] text-xs font-medium cursor-pointer">
+                      <ImagePlus className="w-4 h-4" />
+                      {pubFotoBase64 ? 'Trocar foto' : 'Enviar foto'}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={handleFotoPerfil}
+                        className="sr-only"
+                      />
+                    </label>
+                    {pubFotoBase64 && (
+                      <>
+                        <img
+                          src={pubFotoBase64}
+                          alt="Foto pública do ateliê"
+                          className="w-12 h-12 rounded-xl object-cover border border-[#E4DFEC]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setPubFotoBase64('')}
+                          className="text-xs text-[#728168] hover:text-red-600 cursor-pointer"
+                        >
+                          Remover
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 <div>
@@ -1355,14 +1918,12 @@ export function PainelArtesao() {
                   Simulador de precificação
                 </h2>
                 <p className="text-sm text-[#728168]">
-                  Iniciado com seus valores padrão de hora, margem, custos indiretos e taxa.
+                  Iniciado com seus valores padrão de hora e margem. Para salvar preço em um pedido, abra o pedido no Kanban.
                 </p>
               </div>
               <CalculadoraOrcamento
-                valorHoraInicial={artesao.valorHoraPadrao ?? 55}
-                margemInicial={artesao.margemPadrao ?? 35}
-                taxaInicial={artesao.taxaPlataformaPadrao ?? 4.99}
-                indiretoInicial={artesao.percentualIndiretoPadrao ?? 12}
+                valorHoraInicial={artesao.valorHoraPadrao ?? 20}
+                margemInicial={artesao.margemPadrao ?? 25}
               />
             </div>
           )}
@@ -1548,8 +2109,129 @@ export function PainelArtesao() {
           uid={user.uid}
           artesao={artesao}
           pedido={pedidoSelecionado}
-          onFechar={() => setPedidoSelecionadoId(null)}
+          clonandoPedido={clonandoId === pedidoSelecionado.id}
+          erroClonagem={erroClonagem}
+          aoClonarPedido={handleClonarPedido}
+          onFechar={() => {
+            setPedidoSelecionadoId(null);
+            setErroClonagem(null);
+          }}
         />
+      )}
+
+      {/* Modal de motivo obrigatório de cancelamento (RN08) */}
+      {cancelamentoPendente && (
+        <div
+          className="fixed inset-0 z-60 bg-[#2D254E]/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-[#E4DFEC] rounded-2xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-red-700">
+                <Ban className="w-5 h-5" />
+                <h3 className="font-display text-lg font-semibold">
+                  Cancelar pedido {cancelamentoPendente.codigo}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCancelamentoPendente(null);
+                  setMotivoCancelamentoModal('');
+                }}
+                aria-label="Fechar"
+                className="p-1 text-[#728168] hover:text-[#2D254E] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#728168]">
+              O cancelamento é definitivo e não pode ser reaberto. Informe o motivo obrigatório (RN08).
+            </p>
+            <textarea
+              rows={3}
+              maxLength={500}
+              value={motivoCancelamentoModal}
+              onChange={(e) => setMotivoCancelamentoModal(e.target.value)}
+              placeholder="Ex.: Cliente solicitou desistência antes da compra de insumos."
+              className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg focus:outline-none focus:border-[#D065D6]"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setCancelamentoPendente(null);
+                  setMotivoCancelamentoModal('');
+                }}
+                className="px-4 py-2 rounded-lg border border-[#E4DFEC] text-xs font-medium text-[#728168] cursor-pointer"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                disabled={salvandoCancelamento || motivoCancelamentoModal.trim().length < 3}
+                onClick={async () => {
+                  setSalvandoCancelamento(true);
+                  await executarMudancaStatus(
+                    cancelamentoPendente,
+                    'Cancelado',
+                    motivoCancelamentoModal
+                  );
+                  setSalvandoCancelamento(false);
+                }}
+                className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-40 cursor-pointer"
+              >
+                {salvandoCancelamento ? 'Cancelando...' : 'Confirmar cancelamento'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal informativo do plano Premium (RN05: assinatura, zero comissão) */}
+      {modalPremiumAberto && (
+        <div
+          className="fixed inset-0 z-60 bg-[#2D254E]/50 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="bg-white border border-[#E4DFEC] rounded-2xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-display text-xl font-semibold text-[#2D254E]">
+                Migrar para o Premium
+              </h3>
+              <button
+                type="button"
+                onClick={() => setModalPremiumAberto(false)}
+                aria-label="Fechar"
+                className="p-1 text-[#728168] hover:text-[#2D254E] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-sm text-[#728168] leading-relaxed">
+              No plano Premium ({formatarMoedaBrl(49)}/mês) você recebe pedidos ilimitados por mês,
+              sem comissão sobre vendas (RN05).
+            </p>
+            <div className="bg-[#FAF9FC] border border-[#E4DFEC] rounded-xl p-4 text-xs text-[#2D254E] space-y-1.5">
+              <p className="font-semibold">Seu uso atual em {mesAtualBahia}:</p>
+              <p>
+                {usoExibido} de {checagemPlano.limite ?? 10} pedidos registrados no plano Free.
+              </p>
+            </div>
+            <p className="text-xs text-[#728168]">
+              A alteração de assinatura é validada no faturamento da conta para proteção de cota.
+            </p>
+            <button
+              type="button"
+              onClick={() => setModalPremiumAberto(false)}
+              className="w-full py-2.5 rounded-lg bg-[#2D254E] text-white text-xs font-semibold cursor-pointer"
+            >
+              Entendi
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

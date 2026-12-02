@@ -2,8 +2,8 @@ import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { FieldValue } from 'firebase-admin/firestore';
 import { getAdminFirestore } from './_lib/firebaseAdmin.ts';
 import {
-  PLANOS,
   obterMesReferenciaBahia,
+  obterPlanoConfig,
   validarConsentimentoLgpd,
   validarListaImagensPedido,
   validarSlug,
@@ -18,47 +18,6 @@ function limparTexto(valor: unknown, maxLen: number): string {
 
 function validarEmailBasico(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) && email.length <= 120;
-}
-
-async function enviarNotificacaoEmail(params: {
-  emailArtesao: string;
-  nomeAtelie: string;
-  codigoPedido: string;
-  clienteNome: string;
-  titulo: string;
-}): Promise<boolean> {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey || !params.emailArtesao) {
-    return false;
-  }
-
-  const fromEmail = process.env.RESEND_FROM_EMAIL || 'Ofício & Medida <onboarding@resend.dev>';
-  try {
-    const resp = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        from: fromEmail,
-        to: [params.emailArtesao],
-        subject: `Novo pedido ${params.codigoPedido} — ${params.titulo}`,
-        text: [
-          `Olá, ${params.nomeAtelie}!`,
-          '',
-          `Você recebeu um novo pedido sob medida (${params.codigoPedido}).`,
-          `Cliente: ${params.clienteNome}`,
-          `Peça solicitada: ${params.titulo}`,
-          '',
-          'Acesse seu painel Kanban para preparar o orçamento.',
-        ].join('\n'),
-      }),
-    });
-    return resp.ok;
-  } catch {
-    return false;
-  }
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -211,7 +170,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         {
           mes: mesAtual,
           quantidade: novoUso,
-          limite: PLANOS[plano]?.limitePedidosMes ?? null,
+          limite: obterPlanoConfig(plano).limitePedidosMes ?? null,
           atualizadoEm: FieldValue.serverTimestamp(),
         },
         { merge: true }
@@ -292,20 +251,11 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    const notificadoEmail = await enviarNotificacaoEmail({
-      emailArtesao: resultadoTransacao.emailArtesao,
-      nomeAtelie: resultadoTransacao.nomeAtelie,
-      codigoPedido: resultadoTransacao.codigo,
-      clienteNome,
-      titulo,
-    });
-
     return res.status(201).json({
       ok: true,
       pedidoId: resultadoTransacao.pedidoId,
       codigo: resultadoTransacao.codigo,
       aceitandoPedidos: resultadoTransacao.aceitandoPedidos,
-      notificadoEmail,
     });
   } catch (err) {
     console.error('Erro em /api/criar-pedido:', err);

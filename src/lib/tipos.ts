@@ -29,9 +29,13 @@ export interface PerfilPublicoDoc {
   especialidade: string;
   cidadeUf?: string;
   bio?: string;
+  fotoBase64?: string;
   prazoMedioDias: number;
   aceitandoPedidos: boolean;
   ativo: boolean;
+  plano?: PlanoId;
+  mesContagem?: string;
+  pedidosNoMes?: number;
   corDestaque: CorDestaque;
   categorias: string[];
   criadoEm: unknown;
@@ -54,8 +58,16 @@ export interface ItemPortfolioDoc {
 
 export interface OrcamentoAtualResumo {
   versao: number;
+  custoMaoDeObra?: number;
+  custoMateriais?: number;
+  custoBase?: number;
+  margemPercentual?: number;
+  precoCalculado?: number;
+  precoAjustado?: number | null;
+  justificativaAjuste?: string;
+  precoFinal?: number;
   valorTotal: number;
-  sinalEntrada: number;
+  sinalEntrada?: number;
   validadeDias: number;
   observacoes?: string;
   criadoEm: unknown;
@@ -71,6 +83,8 @@ export interface PedidoDoc {
   categoria: string;
   titulo: string;
   descricao: string;
+  cor?: string;
+  tamanho?: string;
   medidas?: string;
   orcamentoClienteDesejado?: number | null;
   prazoDesejadoTexto?: string;
@@ -80,6 +94,10 @@ export interface PedidoDoc {
   consentimentoVersao: string;
   prazoEstimadoDias?: number | null;
   dataEntregaPrevista?: string | null;
+  orcamentoEnviadoEm?: unknown;
+  motivoCancelamento?: string;
+  pedidoOrigemId?: string;
+  pedidoOrigemCodigo?: string;
   notasInternas?: string;
   orcamentoAtual?: OrcamentoAtualResumo | null;
   totalImagens: number;
@@ -103,10 +121,16 @@ export interface OrcamentoVersaoDoc {
   custoMateriais: number;
   horasTrabalho: number;
   valorHora: number;
+  custoMaoDeObra?: number;
+  custoBase?: number;
   percentualIndireto?: number;
   percentualMargem?: number;
   percentualTaxa?: number;
   descontoValor?: number;
+  precoCalculado?: number;
+  precoAjustado?: number | null;
+  justificativaAjuste?: string;
+  precoFinal?: number;
   valorTotal: number;
   sinalEntrada: number;
   lucroLiquidoEstimado?: number;

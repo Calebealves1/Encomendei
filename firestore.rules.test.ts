@@ -18,7 +18,7 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
     nome: 'Auto-promoção de plano pelo cliente',
     operacao: 'update',
     caminho: 'artesaos/uidA',
-    payload: { plano: 'mestre' },
+    payload: { plano: 'premium' },
     esperado: 'PERMISSION_DENIED',
   },
   {
@@ -47,7 +47,7 @@ export const DIRTY_DOZEN_TESTS: DirtyDozenCase[] = [
   },
   {
     id: 5,
-    nome: 'Salto de estado proibido pela RN04 (Novo -> Entregue)',
+    nome: 'Salto de estado proibido (Novo -> Entregue)',
     operacao: 'update',
     caminho: 'artesaos/uidA/pedidos/ped1',
     payload: { status: 'Entregue' },

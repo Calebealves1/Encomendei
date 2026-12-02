@@ -1,23 +1,36 @@
 import { useEffect, useState } from 'react';
 import {
-  addDoc,
   collection,
   doc,
   onSnapshot,
   orderBy,
   query,
   serverTimestamp,
-  updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { X, Calendar, Lock, FileText, Image as ImageIcon } from 'lucide-react';
+import {
+  X,
+  Calendar,
+  Lock,
+  FileText,
+  Image as ImageIcon,
+  Calculator,
+  CopyPlus,
+  Ban,
+  Clock,
+} from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
-  TRANSICOES_RN04,
+  DIAS_VALIDADE_ORCAMENTO,
+  MENSAGEM_TRANSICAO_BLOQUEADA,
   calcularDataEntregaEstimada,
+  diasRestantesValidade,
   ehStatusTerminal,
   formatarDataBr,
   formatarMoedaBrl,
+  normalizarStatusLegado,
+  obterTransicoesManuais,
+  podeEditarPreco,
   podeTransicionarStatus,
   proximaVersaoOrcamento,
   type StatusPedido,
@@ -35,6 +48,10 @@ interface ModalDetalhePedidoProps {
   uid: string;
   artesao: ArtesaoDoc;
   pedido: PedidoDoc;
+  abaInicial?: 'resumo' | 'orcamento' | 'historico';
+  clonandoPedido?: boolean;
+  erroClonagem?: string | null;
+  aoClonarPedido?: (pedido: PedidoDoc) => void | Promise<void>;
   onFechar: () => void;
 }
 
@@ -42,22 +59,46 @@ export function ModalDetalhePedido({
   uid,
   artesao,
   pedido,
+  abaInicial = 'resumo',
+  clonandoPedido = false,
+  erroClonagem = null,
+  aoClonarPedido,
   onFechar,
 }: ModalDetalhePedidoProps) {
-  const [aba, setAba] = useState<'resumo' | 'orcamento' | 'historico'>('resumo');
+  const [aba, setAba] = useState<'resumo' | 'orcamento' | 'historico'>(abaInicial);
   const [imagens, setImagens] = useState<ImagemPedidoDoc[]>([]);
   const [orcamentos, setOrcamentos] = useState<OrcamentoVersaoDoc[]>([]);
   const [historico, setHistorico] = useState<HistoricoEventoDoc[]>([]);
   const [notasInternas, setNotasInternas] = useState<string>(pedido.notasInternas || '');
+  const [prazoDesejadoTexto, setPrazoDesejadoTexto] = useState<string>(
+    pedido.prazoDesejadoTexto || ''
+  );
+  const [dataEntregaPrevista, setDataEntregaPrevista] = useState<string>(
+    pedido.dataEntregaPrevista || ''
+  );
   const [salvandoStatus, setSalvandoStatus] = useState(false);
-  const [salvandoNota, setSalvandoNota] = useState(false);
+  const [salvandoEdicao, setSalvandoEdicao] = useState(false);
   const [salvandoOrcamento, setSalvandoOrcamento] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
+  const [erroModal, setErroModal] = useState<string | null>(null);
   const [imagemAmpliada, setImagemAmpliada] = useState<ImagemPedidoDoc | null>(null);
+
+  // Cancelamento manual com motivo obrigatório (RN08)
+  const [exibirFormCancelamento, setExibirFormCancelamento] = useState(false);
+  const [motivoCancelamento, setMotivoCancelamento] = useState('');
 
   useEffect(() => {
     setNotasInternas(pedido.notasInternas || '');
-  }, [pedido.id, pedido.notasInternas]);
+    setPrazoDesejadoTexto(pedido.prazoDesejadoTexto || '');
+    setDataEntregaPrevista(pedido.dataEntregaPrevista || '');
+    setExibirFormCancelamento(false);
+    setMotivoCancelamento('');
+    setErroModal(null);
+  }, [pedido.id, pedido.notasInternas, pedido.prazoDesejadoTexto, pedido.dataEntregaPrevista]);
+
+  useEffect(() => {
+    setAba(abaInicial);
+  }, [abaInicial, pedido.id]);
 
   useEffect(() => {
     const basePedido = `artesaos/${uid}/pedidos/${pedido.id}`;
@@ -105,13 +146,36 @@ export function ModalDetalhePedido({
     };
   }, [uid, pedido.id]);
 
-  const ehTerminal = ehStatusTerminal(pedido.status);
-  const proximosStatus = TRANSICOES_RN04[pedido.status] ?? [];
+  const statusAtual = normalizarStatusLegado(pedido.status);
+  const ehTerminal = ehStatusTerminal(statusAtual);
+  const podeAlterarPreco = podeEditarPreco(statusAtual);
+  const proximosStatusManuais = obterTransicoesManuais(statusAtual);
+  const diasValidade =
+    statusAtual === 'Orçamento Enviado'
+      ? diasRestantesValidade(pedido.orcamentoEnviadoEm)
+      : null;
 
-  const alterarStatus = async (novoStatus: StatusPedido) => {
-    if (!podeTransicionarStatus(pedido.status, novoStatus)) return;
-    setSalvandoStatus(true);
+  const ultimaVersaoOrc = orcamentos[0] ?? null;
+
+  const alterarStatus = async (novoStatus: StatusPedido, motivoCanc?: string) => {
+    setErroModal(null);
     setAviso(null);
+
+    if (!podeTransicionarStatus(statusAtual, novoStatus)) {
+      setErroModal(MENSAGEM_TRANSICAO_BLOQUEADA);
+      return;
+    }
+
+    if (novoStatus === 'Cancelado') {
+      const motivoLimpo = (motivoCanc ?? '').trim();
+      if (motivoLimpo.length < 3) {
+        setExibirFormCancelamento(true);
+        setErroModal('Informe o motivo obrigatório para cancelar o pedido.');
+        return;
+      }
+    }
+
+    setSalvandoStatus(true);
     const pathPedido = `artesaos/${uid}/pedidos/${pedido.id}`;
     try {
       const batch = writeBatch(db);
@@ -120,21 +184,35 @@ export function ModalDetalhePedido({
         status: novoStatus,
         atualizadoEm: serverTimestamp(),
       };
-      if (ehStatusTerminal(novoStatus)) {
+
+      if (novoStatus === 'Cancelado') {
+        payloadUpdate.motivoCancelamento = (motivoCanc ?? '').trim().slice(0, 500);
         payloadUpdate.encerradoEm = serverTimestamp();
+      } else if (ehStatusTerminal(novoStatus)) {
+        payloadUpdate.encerradoEm = serverTimestamp();
+      } else if (novoStatus === 'Orçamento Enviado') {
+        payloadUpdate.orcamentoEnviadoEm = serverTimestamp();
       }
+
       batch.update(pedidoRef, payloadUpdate);
 
       const histRef = doc(collection(db, 'artesaos', uid, 'pedidos', pedido.id, 'historico'));
+      const descHist =
+        novoStatus === 'Cancelado'
+          ? `Pedido cancelado (de "${statusAtual}" para "Cancelado"). Motivo: ${(motivoCanc ?? '').trim().slice(0, 200)}`
+          : `Status alterado de "${statusAtual}" para "${novoStatus}".`;
+
       batch.set(histRef, {
         tipo: 'status',
-        descricao: `Status alterado de "${pedido.status}" para "${novoStatus}".`,
+        descricao: descHist.slice(0, 300),
         autor: 'artesao',
         criadoEm: serverTimestamp(),
       });
 
       await batch.commit();
-      setAviso(`Status atualizado para ${novoStatus}.`);
+      setExibirFormCancelamento(false);
+      setMotivoCancelamento('');
+      setAviso(`Status atualizado para "${novoStatus}".`);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, pathPedido);
     } finally {
@@ -142,42 +220,63 @@ export function ModalDetalhePedido({
     }
   };
 
-  const salvarNotas = async () => {
+  const salvarObservacoesEPrazo = async () => {
     if (ehTerminal) return;
-    setSalvandoNota(true);
+    setSalvandoEdicao(true);
     setAviso(null);
+    setErroModal(null);
     const pathPedido = `artesaos/${uid}/pedidos/${pedido.id}`;
     try {
-      await updateDoc(doc(db, 'artesaos', uid, 'pedidos', pedido.id), {
+      const batch = writeBatch(db);
+      const pedidoRef = doc(db, 'artesaos', uid, 'pedidos', pedido.id);
+      batch.update(pedidoRef, {
         notasInternas: notasInternas.trim().slice(0, 1000),
+        prazoDesejadoTexto: prazoDesejadoTexto.trim().slice(0, 80),
+        dataEntregaPrevista: dataEntregaPrevista.trim() ? dataEntregaPrevista.trim().slice(0, 20) : null,
         atualizadoEm: serverTimestamp(),
       });
-      await addDoc(collection(db, 'artesaos', uid, 'pedidos', pedido.id, 'historico'), {
+
+      const histRef = doc(collection(db, 'artesaos', uid, 'pedidos', pedido.id, 'historico'));
+      batch.set(histRef, {
         tipo: 'nota',
-        descricao: 'Notas internas do ateliê atualizadas.',
+        descricao: 'Observações internas e/ou prazo atualizados pelo artesão.',
         autor: 'artesao',
         criadoEm: serverTimestamp(),
       });
-      setAviso('Notas salvas no pedido.');
+
+      await batch.commit();
+      setAviso('Observações e prazo salvos no pedido.');
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, pathPedido);
     } finally {
-      setSalvandoNota(false);
+      setSalvandoEdicao(false);
     }
   };
 
   const salvarNovaVersaoOrcamento = async (dados: DadosOrcamentoGerado) => {
-    if (ehTerminal) return;
+    if (!podeAlterarPreco) {
+      setErroModal('O preço não pode mais ser alterado após a aprovação ou encerramento do pedido.');
+      return;
+    }
+
     setSalvandoOrcamento(true);
     setAviso(null);
+    setErroModal(null);
     const pathPedido = `artesaos/${uid}/pedidos/${pedido.id}`;
 
     try {
-      const novaVersao = Math.max(1, Math.min(100, proximaVersaoOrcamento(orcamentos.map((o) => o.versao))));
+      const novaVersao = Math.max(
+        1,
+        Math.min(100, proximaVersaoOrcamento(orcamentos.map((o) => o.versao)))
+      );
       const prazoSeg = Math.max(1, Math.min(365, Math.round(Number(dados.prazoEstimadoDias) || 14)));
-      const validadeSeg = Math.max(1, Math.min(365, Math.round(Number(dados.validadeDias) || 10)));
-      const valorTotalSeg = Math.max(0, Math.min(1000000, Number(dados.resultado.valorTotal) || 0));
-      const sinalSeg = Math.max(0, Math.min(1000000, Number(dados.resultado.sinalEntrada) || 0));
+      const validadeSeg = DIAS_VALIDADE_ORCAMENTO;
+      const precoCalcSeg = Math.max(0, Math.min(1000000, Number(dados.resultado.precoCalculado) || 0));
+      const precoAjustSeg =
+        dados.resultado.precoAjustado !== null
+          ? Math.max(0, Math.min(1000000, Number(dados.resultado.precoAjustado) || 0))
+          : null;
+      const precoFinalSeg = Math.max(0, Math.min(1000000, Number(dados.resultado.precoFinal) || 0));
       const dataEntrega = calcularDataEntregaEstimada(prazoSeg);
 
       const batch = writeBatch(db);
@@ -187,13 +286,19 @@ export function ModalDetalhePedido({
         custoMateriais: Math.max(0, Math.min(1000000, Number(dados.resultado.custoMateriais) || 0)),
         horasTrabalho: Math.max(0, Math.min(10000, Number(dados.horasTrabalho) || 0)),
         valorHora: Math.max(0, Math.min(10000, Number(dados.valorHora) || 0)),
-        percentualIndireto: Math.max(0, Math.min(100, Number(dados.percentualIndireto) || 0)),
+        custoMaoDeObra: Math.max(0, Math.min(1000000, Number(dados.resultado.custoMaoDeObra) || 0)),
+        custoBase: Math.max(0, Math.min(1000000, Number(dados.resultado.custoBase) || 0)),
         percentualMargem: Math.max(0, Math.min(300, Number(dados.percentualMargem) || 0)),
-        percentualTaxa: Math.max(0, Math.min(50, Number(dados.percentualTaxa) || 0)),
-        descontoValor: Math.max(0, Math.min(1000000, Number(dados.descontoValor) || 0)),
-        valorTotal: valorTotalSeg,
-        sinalEntrada: sinalSeg,
-        lucroLiquidoEstimado: Math.max(-100000, Math.min(1000000, Number(dados.resultado.lucroLiquidoEstimado) || 0)),
+        precoCalculado: precoCalcSeg,
+        precoAjustado: precoAjustSeg,
+        justificativaAjuste: dados.justificativaAjuste.trim().slice(0, 500),
+        precoFinal: precoFinalSeg,
+        valorTotal: precoFinalSeg,
+        sinalEntrada: 0,
+        lucroLiquidoEstimado: Math.max(
+          -100000,
+          Math.min(1000000, Number(dados.resultado.lucroLiquidoEstimado) || 0)
+        ),
         prazoEstimadoDias: prazoSeg,
         validadeDias: validadeSeg,
         observacoes: dados.observacoes.trim().slice(0, 1000),
@@ -202,35 +307,54 @@ export function ModalDetalhePedido({
       });
 
       const pedidoRef = doc(db, 'artesaos', uid, 'pedidos', pedido.id);
-      const podeIrAguardando = podeTransicionarStatus(pedido.status, 'Aguardando Aprovação');
+      const resumoAtual: Record<string, unknown> = {
+        versao: novaVersao,
+        custoMaoDeObra: Math.max(0, Math.min(1000000, Number(dados.resultado.custoMaoDeObra) || 0)),
+        custoMateriais: Math.max(0, Math.min(1000000, Number(dados.resultado.custoMateriais) || 0)),
+        custoBase: Math.max(0, Math.min(1000000, Number(dados.resultado.custoBase) || 0)),
+        margemPercentual: Math.max(0, Math.min(300, Number(dados.percentualMargem) || 0)),
+        precoCalculado: precoCalcSeg,
+        precoAjustado: precoAjustSeg,
+        justificativaAjuste: dados.justificativaAjuste.trim().slice(0, 500),
+        precoFinal: precoFinalSeg,
+        valorTotal: precoFinalSeg,
+        validadeDias: validadeSeg,
+        observacoes: dados.observacoes.trim().slice(0, 1000),
+        criadoEm: serverTimestamp(),
+      };
+
       const updatePedido: Record<string, unknown> = {
-        orcamentoAtual: {
-          versao: novaVersao,
-          valorTotal: valorTotalSeg,
-          sinalEntrada: sinalSeg,
-          validadeDias: validadeSeg,
-          observacoes: dados.observacoes.trim().slice(0, 1000),
-          criadoEm: serverTimestamp(),
-        },
+        orcamentoAtual: resumoAtual,
         prazoEstimadoDias: prazoSeg,
         dataEntregaPrevista: dataEntrega,
         atualizadoEm: serverTimestamp(),
       };
-      if (podeIrAguardando) {
-        updatePedido.status = 'Aguardando Aprovação';
+
+      // RN10: se estiver em "Orçamento Enviado", reinicia a validade de 7 dias ao salvar nova versão
+      if (statusAtual === 'Orçamento Enviado') {
+        updatePedido.orcamentoEnviadoEm = serverTimestamp();
       }
+
       batch.update(pedidoRef, updatePedido);
 
       const histRef = doc(collection(db, 'artesaos', uid, 'pedidos', pedido.id, 'historico'));
       batch.set(histRef, {
         tipo: 'orcamento',
-        descricao: `Orçamento v${novaVersao} emitido no valor de ${formatarMoedaBrl(valorTotalSeg)} (prazo ${prazoSeg} dias).`,
+        descricao: `Preço v${novaVersao} salvo: ${formatarMoedaBrl(precoFinalSeg)} (calculado ${formatarMoedaBrl(precoCalcSeg)}${precoAjustSeg !== null ? `, ajustado para ${formatarMoedaBrl(precoAjustSeg)}` : ''}).`.slice(
+          0,
+          300
+        ),
         autor: 'artesao',
         criadoEm: serverTimestamp(),
       });
 
       await batch.commit();
-      setAviso(`Orçamento v${novaVersao} salvo com sucesso.`);
+      setDataEntregaPrevista(dataEntrega);
+      setAviso(
+        statusAtual === 'Orçamento Enviado'
+          ? `Preço v${novaVersao} salvo e validade de 7 dias reiniciada.`
+          : `Preço v${novaVersao} salvo. Mova o card para "Orçamento Enviado" após enviar ao cliente externamente.`
+      );
       setAba('resumo');
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, pathPedido);
@@ -238,6 +362,9 @@ export function ModalDetalhePedido({
       setSalvandoOrcamento(false);
     }
   };
+
+  const precoAtualExibicao =
+    pedido.orcamentoAtual?.precoFinal ?? pedido.orcamentoAtual?.valorTotal ?? null;
 
   return (
     <div
@@ -255,7 +382,15 @@ export function ModalDetalhePedido({
               <span aria-hidden="true">·</span>
               <span>{pedido.categoria}</span>
               <span aria-hidden="true">·</span>
-              <span>Status: {pedido.status}</span>
+              <span className="font-medium text-[#2D254E]">Status: {statusAtual}</span>
+              {pedido.pedidoOrigemCodigo && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-[#728168]">
+                    Originado de {pedido.pedidoOrigemCodigo}
+                  </span>
+                </>
+              )}
             </div>
             <h2
               id="titulo-modal-pedido"
@@ -275,7 +410,7 @@ export function ModalDetalhePedido({
         </div>
 
         {/* Navegação de abas */}
-        <div className="bg-white border-b border-[#E4DFEC] px-6 flex items-center gap-1 py-2">
+        <div className="bg-white border-b border-[#E4DFEC] px-6 flex items-center gap-1 py-2 overflow-x-auto">
           <button
             type="button"
             onClick={() => setAba('resumo')}
@@ -285,7 +420,7 @@ export function ModalDetalhePedido({
                 : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
             }`}
           >
-            Resumo e anexos
+            Detalhes do pedido
           </button>
           <button
             type="button"
@@ -307,7 +442,7 @@ export function ModalDetalhePedido({
                 : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
             }`}
           >
-            Histórico ({historico.length})
+            Linha do tempo ({historico.length})
           </button>
         </div>
 
@@ -319,12 +454,48 @@ export function ModalDetalhePedido({
             </div>
           )}
 
+          {(erroModal || erroClonagem) && (
+            <div className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-3 rounded-xl">
+              {erroModal || erroClonagem}
+            </div>
+          )}
+
           {ehTerminal && (
-            <div className="bg-[#F4F2F7] border border-[#E4DFEC] text-[#2D254E] text-sm px-4 py-3 rounded-xl flex items-center gap-2.5">
-              <Lock className="w-4 h-4 text-[#728168] shrink-0" />
+            <div className="bg-[#F4F2F7] border border-[#E4DFEC] text-[#2D254E] text-sm px-4 py-3.5 rounded-xl flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <Lock className="w-4 h-4 text-[#728168] shrink-0 mt-0.5" />
+                <div>
+                  <p>
+                    Este pedido está em estado final ({statusAtual}) e não pode ser reaberto.
+                  </p>
+                  {statusAtual === 'Cancelado' && pedido.motivoCancelamento && (
+                    <p className="text-xs text-[#728168] mt-1">
+                      Motivo do cancelamento: <strong className="text-[#2D254E]">{pedido.motivoCancelamento}</strong>
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {aoClonarPedido && (
+                <button
+                  type="button"
+                  disabled={clonandoPedido}
+                  onClick={() => aoClonarPedido(pedido)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2D254E] text-white text-xs font-semibold hover:bg-[#2D254E]/90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                >
+                  <CopyPlus className="w-3.5 h-3.5" />
+                  {clonandoPedido ? 'Criando...' : 'Criar novo pedido a partir deste'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {diasValidade !== null && (
+            <div className="bg-white border border-[#E4DFEC] text-[#2D254E] text-xs px-4 py-3 rounded-xl flex items-center gap-2">
+              <Clock className="w-4 h-4 text-[#D065D6] shrink-0" />
               <span>
-                Este pedido está em estado terminal ({pedido.status}). Alterações de status e
-                orçamento estão bloqueadas pela regra de integridade (RN04).
+                Validade do orçamento (7 dias): restam{' '}
+                <strong className="font-mono">{diasValidade}</strong> dia(s). Após esse prazo sem retorno, o card vai automaticamente para &ldquo;Sem retorno&rdquo;.
               </span>
             </div>
           )}
@@ -339,25 +510,23 @@ export function ModalDetalhePedido({
                   <p className="text-sm text-[#2D254E]/90 whitespace-pre-line leading-relaxed">
                     {pedido.descricao}
                   </p>
-                  <div className="grid grid-cols-2 gap-4 pt-3 border-t border-[#E4DFEC] text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 pt-3 border-t border-[#E4DFEC] text-xs">
                     <div>
-                      <span className="block text-[#728168]">Medidas / especificações</span>
+                      <span className="block text-[#728168]">Cor</span>
                       <span className="font-medium text-[#2D254E]">
-                        {pedido.medidas || 'Não informado'}
+                        {pedido.cor || 'Não informado'}
                       </span>
                     </div>
                     <div>
-                      <span className="block text-[#728168]">Prazo desejado</span>
+                      <span className="block text-[#728168]">Tamanho / medidas</span>
+                      <span className="font-medium text-[#2D254E]">
+                        {pedido.tamanho || pedido.medidas || 'Não informado'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="block text-[#728168]">Prazo solicitado</span>
                       <span className="font-medium text-[#2D254E]">
                         {pedido.prazoDesejadoTexto || 'Flexível'}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="block text-[#728168]">Referência de valor</span>
-                      <span className="font-mono tabular-nums font-medium text-[#2D254E]">
-                        {pedido.orcamentoClienteDesejado != null
-                          ? formatarMoedaBrl(pedido.orcamentoClienteDesejado)
-                          : 'A combinar'}
                       </span>
                     </div>
                     <div>
@@ -369,17 +538,17 @@ export function ModalDetalhePedido({
                   </div>
                 </div>
 
-                {/* Imagens anexadas */}
+                {/* Galeria de referências */}
                 <div className="bg-white border border-[#E4DFEC] rounded-xl p-5">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="font-display text-base font-semibold text-[#2D254E] flex items-center gap-2">
                       <ImageIcon className="w-4 h-4 text-[#728168]" />
-                      Referências visuais ({imagens.length})
+                      Galeria de referências ({imagens.length})
                     </h3>
                   </div>
                   {imagens.length === 0 ? (
                     <p className="text-xs text-[#728168]">
-                      Nenhuma imagem enviada com este pedido.
+                      Nenhuma imagem de referência anexada neste pedido.
                     </p>
                   ) : (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -402,118 +571,235 @@ export function ModalDetalhePedido({
                   )}
                 </div>
 
-                {/* Notas internas */}
-                <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-3">
+                {/* Edição apenas de observações e prazo (REQ04) */}
+                <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-4">
                   <h3 className="font-display text-base font-semibold text-[#2D254E]">
-                    Notas internas do ateliê
+                    Observações e prazo
                   </h3>
-                  <textarea
-                    rows={3}
-                    maxLength={1000}
-                    disabled={ehTerminal}
-                    value={notasInternas}
-                    onChange={(e) => setNotasInternas(e.target.value)}
-                    placeholder="Anotações de fornecedores, lotes de material ou combinados..."
-                    className="w-full px-3 py-2 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60 focus:outline-none focus:border-[#D065D6]"
-                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <label className="block">
+                      <span className="block text-xs font-medium text-[#728168] mb-1">
+                        Prazo combinado / referência
+                      </span>
+                      <input
+                        type="text"
+                        maxLength={80}
+                        disabled={ehTerminal}
+                        value={prazoDesejadoTexto}
+                        onChange={(e) => setPrazoDesejadoTexto(e.target.value)}
+                        placeholder="Ex.: 20/12/2026 ou 15 dias úteis"
+                        className="w-full px-3 py-2 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60 focus:outline-none focus:border-[#D065D6]"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="block text-xs font-medium text-[#728168] mb-1">
+                        Data prevista de entrega
+                      </span>
+                      <input
+                        type="date"
+                        disabled={ehTerminal}
+                        value={dataEntregaPrevista}
+                        onChange={(e) => setDataEntregaPrevista(e.target.value)}
+                        className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60 focus:outline-none focus:border-[#D065D6]"
+                      />
+                    </label>
+                  </div>
+                  <label className="block">
+                    <span className="block text-xs font-medium text-[#728168] mb-1">
+                      Observações internas
+                    </span>
+                    <textarea
+                      rows={3}
+                      maxLength={1000}
+                      disabled={ehTerminal}
+                      value={notasInternas}
+                      onChange={(e) => setNotasInternas(e.target.value)}
+                      placeholder="Anotações de produção, fornecedores ou combinados..."
+                      className="w-full px-3 py-2 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] disabled:opacity-60 focus:outline-none focus:border-[#D065D6]"
+                    />
+                  </label>
                   {!ehTerminal && (
                     <button
                       type="button"
-                      disabled={salvandoNota}
-                      onClick={salvarNotas}
+                      disabled={salvandoEdicao}
+                      onClick={salvarObservacoesEPrazo}
                       className="px-4 py-2 rounded-lg bg-[#2D254E] text-white text-xs font-medium hover:bg-[#2D254E]/90 transition-colors disabled:opacity-50 cursor-pointer"
                     >
-                      {salvandoNota ? 'Salvando...' : 'Salvar notas'}
+                      {salvandoEdicao ? 'Salvando...' : 'Salvar observações e prazo'}
                     </button>
                   )}
                 </div>
               </div>
 
-              {/* Coluna direita: contato + status + resumo orçamento */}
+              {/* Coluna direita: dados do cliente (somente texto), status, preço */}
               <div className="lg:col-span-5 space-y-5">
-                <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-3">
+                <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-2.5">
                   <h3 className="font-display text-base font-semibold text-[#2D254E]">
-                    Dados de contato
+                    Dados do cliente
                   </h3>
-                  <div className="space-y-1.5 text-sm">
+                  <div className="space-y-1 text-sm">
                     <p className="font-medium text-[#2D254E]">{pedido.clienteNome}</p>
                     <p className="text-[#728168]">{pedido.clienteEmail}</p>
                     {pedido.clienteWhatsApp && (
                       <p className="font-mono text-xs text-[#2D254E]">{pedido.clienteWhatsApp}</p>
                     )}
                   </div>
+                  <p className="text-[11px] text-[#728168] pt-1">
+                    Envie o orçamento e negocie externamente com o cliente. Depois, atualize o status abaixo.
+                  </p>
                 </div>
 
                 <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-3">
                   <h3 className="font-display text-base font-semibold text-[#2D254E]">
-                    Transição de status (RN04)
+                    Mover status
                   </h3>
                   <p className="text-xs text-[#728168]">
-                    Status atual: <strong className="text-[#2D254E]">{pedido.status}</strong>
+                    Atual: <strong className="text-[#2D254E]">{statusAtual}</strong>
                   </p>
-                  {proximosStatus.length === 0 ? (
+
+                  {proximosStatusManuais.length === 0 ? (
                     <p className="text-xs text-[#728168]">
-                      Não há novas transições disponíveis a partir deste estado.
+                      Não há novas transições disponíveis para este pedido.
                     </p>
                   ) : (
                     <div className="flex flex-wrap gap-2">
-                      {proximosStatus.map((st) => (
+                      {proximosStatusManuais
+                        .filter((st) => st !== 'Cancelado')
+                        .map((st) => (
+                          <button
+                            key={st}
+                            type="button"
+                            disabled={salvandoStatus}
+                            onClick={() => alterarStatus(st)}
+                            className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                              st === 'Recusado'
+                                ? 'border border-[#E4DFEC] text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
+                                : 'bg-[#2D254E] text-white hover:bg-[#2D254E]/90'
+                            }`}
+                          >
+                            Mover para {st}
+                          </button>
+                        ))}
+                    </div>
+                  )}
+
+                  {!ehTerminal && (
+                    <div className="pt-2 border-t border-[#E4DFEC]">
+                      {!exibirFormCancelamento ? (
                         <button
-                          key={st}
                           type="button"
                           disabled={salvandoStatus}
-                          onClick={() => alterarStatus(st)}
-                          className={`px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${
-                            st === 'Cancelado' || st === 'Recusado'
-                              ? 'border border-[#E4DFEC] text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
-                              : 'bg-[#2D254E] text-white hover:bg-[#2D254E]/90'
-                          }`}
+                          onClick={() => setExibirFormCancelamento(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-red-200 text-red-700 text-xs font-medium hover:bg-red-50 transition-colors cursor-pointer"
                         >
-                          Mover para {st}
+                          <Ban className="w-3.5 h-3.5" />
+                          Cancelar pedido
                         </button>
-                      ))}
+                      ) : (
+                        <div className="space-y-2.5 bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg p-3">
+                          <label className="block">
+                            <span className="block text-xs font-medium text-[#2D254E] mb-1">
+                              Motivo do cancelamento (obrigatório)
+                            </span>
+                            <textarea
+                              rows={2}
+                              maxLength={500}
+                              value={motivoCancelamento}
+                              onChange={(e) => setMotivoCancelamento(e.target.value)}
+                              placeholder="Descreva o motivo do cancelamento..."
+                              className="w-full px-3 py-2 text-xs bg-white border border-[#E4DFEC] rounded-lg focus:outline-none focus:border-[#D065D6]"
+                            />
+                          </label>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={salvandoStatus}
+                              onClick={() => alterarStatus('Cancelado', motivoCancelamento)}
+                              className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                            >
+                              {salvandoStatus ? 'Cancelando...' : 'Confirmar cancelamento'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExibirFormCancelamento(false);
+                                setMotivoCancelamento('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-[#E4DFEC] text-xs text-[#728168] hover:text-[#2D254E] cursor-pointer"
+                            >
+                              Voltar
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
 
+                {/* Versões de preço */}
                 <div className="bg-white border border-[#E4DFEC] rounded-xl p-5 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <h3 className="font-display text-base font-semibold text-[#2D254E]">
-                      Orçamento vigente
+                      Preço vigente
                     </h3>
-                    {!ehTerminal && (
+                    {podeAlterarPreco ? (
                       <button
                         type="button"
                         onClick={() => setAba('orcamento')}
-                        className="text-xs font-medium text-[#D065D6] hover:underline cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#94D665] text-[#2D254E] text-xs font-semibold hover:bg-[#94D665]/90 cursor-pointer"
                       >
-                        {pedido.orcamentoAtual ? 'Nova versão' : 'Criar orçamento'}
+                        <Calculator className="w-3.5 h-3.5" />
+                        Abrir calculadora
                       </button>
+                    ) : (
+                      <span className="text-[11px] text-[#728168] flex items-center gap-1">
+                        <Lock className="w-3 h-3" />
+                        Bloqueado (RN10)
+                      </span>
                     )}
                   </div>
-                  {pedido.orcamentoAtual ? (
+
+                  {pedido.orcamentoAtual && precoAtualExibicao !== null ? (
                     <div className="space-y-2 text-sm">
                       <div className="flex justify-between">
                         <span className="text-[#728168]">Versão</span>
                         <span className="font-mono font-medium">v{pedido.orcamentoAtual.versao}</span>
                       </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#728168]">Valor total</span>
+                      {pedido.orcamentoAtual.precoCalculado !== undefined && (
+                        <div className="flex justify-between">
+                          <span className="text-[#728168]">Calculado</span>
+                          <span className="font-mono tabular-nums">
+                            {formatarMoedaBrl(pedido.orcamentoAtual.precoCalculado)}
+                          </span>
+                        </div>
+                      )}
+                      {pedido.orcamentoAtual.precoAjustado !== undefined &&
+                        pedido.orcamentoAtual.precoAjustado !== null && (
+                          <>
+                            <div className="flex justify-between">
+                              <span className="text-[#728168]">Ajustado</span>
+                              <span className="font-mono tabular-nums">
+                                {formatarMoedaBrl(pedido.orcamentoAtual.precoAjustado)}
+                              </span>
+                            </div>
+                            {pedido.orcamentoAtual.justificativaAjuste && (
+                              <p className="text-xs text-[#728168] bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg px-2.5 py-2">
+                                Justificativa: {pedido.orcamentoAtual.justificativaAjuste}
+                              </p>
+                            )}
+                          </>
+                        )}
+                      <div className="flex justify-between pt-2 border-t border-[#E4DFEC]">
+                        <span className="font-medium text-[#2D254E]">Preço final</span>
                         <span className="font-mono tabular-nums font-semibold text-[#2D254E]">
-                          {formatarMoedaBrl(pedido.orcamentoAtual.valorTotal)}
-                        </span>
-                      </div>
-                      <div className="flex justify-between">
-                        <span className="text-[#728168]">Sinal de entrada</span>
-                        <span className="font-mono tabular-nums">
-                          {formatarMoedaBrl(pedido.orcamentoAtual.sinalEntrada)}
+                          {formatarMoedaBrl(precoAtualExibicao)}
                         </span>
                       </div>
                       {pedido.dataEntregaPrevista && (
                         <div className="flex justify-between items-center pt-2 border-t border-[#E4DFEC] text-xs">
                           <span className="text-[#728168] flex items-center gap-1">
                             <Calendar className="w-3.5 h-3.5" />
-                            Entrega estimada
+                            Entrega prevista
                           </span>
                           <span className="font-mono tabular-nums font-medium">
                             {formatarDataBr(pedido.dataEntregaPrevista)}
@@ -523,7 +809,7 @@ export function ModalDetalhePedido({
                     </div>
                   ) : (
                     <p className="text-xs text-[#728168]">
-                      Nenhum orçamento emitido ainda para esta solicitação.
+                      Nenhum preço calculado ainda. Use a calculadora para registrar a primeira versão.
                     </p>
                   )}
                 </div>
@@ -533,56 +819,70 @@ export function ModalDetalhePedido({
 
           {aba === 'orcamento' && (
             <div className="space-y-6">
-              {!ehTerminal && (
-                <CalculadoraOrcamento
-                  valorHoraInicial={artesao.valorHoraPadrao ?? 55}
-                  margemInicial={artesao.margemPadrao ?? 35}
-                  taxaInicial={artesao.taxaPlataformaPadrao ?? 4.99}
-                  indiretoInicial={artesao.percentualIndiretoPadrao ?? 12}
-                  prazoInicialDias={pedido.prazoEstimadoDias ?? 14}
-                  salvando={salvandoOrcamento}
-                  textoBotaoSalvar={`Emitir orçamento v${proximaVersaoOrcamento(orcamentos.map((o) => o.versao))}`}
-                  onSalvarOrcamento={salvarNovaVersaoOrcamento}
-                />
-              )}
+              <CalculadoraOrcamento
+                valorHoraInicial={ultimaVersaoOrc?.valorHora ?? artesao.valorHoraPadrao ?? 20}
+                margemInicial={ultimaVersaoOrc?.percentualMargem ?? artesao.margemPadrao ?? 25}
+                horasIniciais={ultimaVersaoOrc?.horasTrabalho ?? 4}
+                itensIniciais={ultimaVersaoOrc?.itensMateriais}
+                precoAjustadoInicial={ultimaVersaoOrc?.precoAjustado ?? null}
+                justificativaInicial={ultimaVersaoOrc?.justificativaAjuste ?? ''}
+                prazoInicialDias={ultimaVersaoOrc?.prazoEstimadoDias ?? pedido.prazoEstimadoDias ?? 14}
+                observacoesIniciais={ultimaVersaoOrc?.observacoes ?? ''}
+                bloqueado={!podeAlterarPreco}
+                mensagemBloqueio="Alteração de preço bloqueada (RN10): depois de aprovado ou encerrado, o preço não pode mais ser modificado."
+                salvando={salvandoOrcamento}
+                textoBotaoSalvar="Salvar preço"
+                onSalvarOrcamento={salvarNovaVersaoOrcamento}
+              />
 
               <div className="bg-white border border-[#E4DFEC] rounded-xl p-5">
                 <h3 className="font-display text-base font-semibold text-[#2D254E] mb-4 flex items-center gap-2">
                   <FileText className="w-4 h-4 text-[#728168]" />
-                  Versões emitidas (RN07 — histórico imutável)
+                  Versões de preço salvas (RN10)
                 </h3>
                 {orcamentos.length === 0 ? (
-                  <p className="text-sm text-[#728168]">
-                    Nenhuma versão registrada ainda.
-                  </p>
+                  <p className="text-sm text-[#728168]">Nenhuma versão registrada ainda.</p>
                 ) : (
                   <div className="divide-y divide-[#E4DFEC]">
-                    {orcamentos.map((orc) => (
-                      <div key={orc.id} className="py-3.5 flex flex-wrap items-center justify-between gap-4">
-                        <div>
-                          <div className="flex items-center gap-2 text-sm font-semibold text-[#2D254E]">
-                            <span className="font-mono">Versão {orc.versao}</span>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono tabular-nums">
-                              {formatarMoedaBrl(orc.valorTotal)}
-                            </span>
+                    {orcamentos.map((orc) => {
+                      const finalOrc = orc.precoFinal ?? orc.valorTotal;
+                      const calcOrc = orc.precoCalculado ?? orc.valorTotal;
+                      return (
+                        <div
+                          key={orc.id}
+                          className="py-3.5 flex flex-wrap items-start justify-between gap-4"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[#2D254E]">
+                              <span className="font-mono">Versão {orc.versao}</span>
+                              <span aria-hidden="true">·</span>
+                              <span className="font-mono tabular-nums text-[#2D254E]">
+                                Final: {formatarMoedaBrl(finalOrc)}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[#728168]">
+                              Mão de obra: {orc.horasTrabalho}h × {formatarMoedaBrl(orc.valorHora)} · Materiais:{' '}
+                              {formatarMoedaBrl(orc.custoMateriais)} · Calculado:{' '}
+                              {formatarMoedaBrl(calcOrc)}
+                              {orc.precoAjustado !== undefined && orc.precoAjustado !== null
+                                ? ` · Ajustado: ${formatarMoedaBrl(orc.precoAjustado)}`
+                                : ''}
+                            </p>
+                            {orc.justificativaAjuste && (
+                              <p className="text-xs text-[#2D254E]/80">
+                                Justificativa: {orc.justificativaAjuste}
+                              </p>
+                            )}
+                            {orc.observacoes && (
+                              <p className="text-xs text-[#728168]">{orc.observacoes}</p>
+                            )}
                           </div>
-                          <p className="text-xs text-[#728168] mt-0.5">
-                            Materiais {formatarMoedaBrl(orc.custoMateriais)} · {orc.horasTrabalho}h ·
-                            Prazo {orc.prazoEstimadoDias} dias · Validade {orc.validadeDias} dias
-                          </p>
-                          {orc.observacoes && (
-                            <p className="text-xs text-[#2D254E]/80 mt-1">{orc.observacoes}</p>
-                          )}
-                        </div>
-                        <div className="text-right text-xs text-[#728168]">
-                          <span className="block">Sinal</span>
-                          <span className="font-mono tabular-nums font-medium text-[#2D254E]">
-                            {formatarMoedaBrl(orc.sinalEntrada)}
+                          <span className="text-xs font-mono text-[#728168]">
+                            Prazo {orc.prazoEstimadoDias}d
                           </span>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -592,23 +892,25 @@ export function ModalDetalhePedido({
           {aba === 'historico' && (
             <div className="bg-white border border-[#E4DFEC] rounded-xl p-5">
               <h3 className="font-display text-base font-semibold text-[#2D254E] mb-4">
-                Trilha de auditoria do pedido
+                Histórico de status e alterações
               </h3>
               {historico.length === 0 ? (
                 <p className="text-sm text-[#728168]">Nenhum evento registrado.</p>
               ) : (
-                <div className="divide-y divide-[#E4DFEC]">
+                <ol className="relative border-l border-[#E4DFEC] ml-2 space-y-5 pl-5">
                   {historico.map((ev) => (
-                    <div key={ev.id} className="py-3 flex items-start justify-between gap-4">
-                      <div>
-                        <p className="text-sm text-[#2D254E]">{ev.descricao}</p>
-                        <p className="text-xs text-[#728168] mt-0.5">
-                          Origem: {ev.autor} · Tipo: {ev.tipo}
-                        </p>
-                      </div>
-                    </div>
+                    <li key={ev.id} className="relative">
+                      <span
+                        aria-hidden="true"
+                        className="absolute -left-[25px] top-1.5 w-2.5 h-2.5 rounded-full bg-[#2D254E] border-2 border-white"
+                      />
+                      <p className="text-sm text-[#2D254E]">{ev.descricao}</p>
+                      <p className="text-xs text-[#728168] mt-0.5">
+                        Autor: {ev.autor} · Tipo: {ev.tipo}
+                      </p>
+                    </li>
                   ))}
-                </div>
+                </ol>
               )}
             </div>
           )}

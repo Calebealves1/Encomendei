@@ -1,9 +1,9 @@
-export type PlanoId = 'gratuito' | 'atelie' | 'mestre';
+export type PlanoId = 'gratuito' | 'premium' | 'atelie' | 'mestre';
 
 export type StatusPedido =
   | 'Novo'
-  | 'Em Orçamento'
-  | 'Aguardando Aprovação'
+  | 'Orçamento Enviado'
+  | 'Sem retorno'
   | 'Aprovado'
   | 'Em Produção'
   | 'Pronto'
@@ -13,8 +13,13 @@ export type StatusPedido =
 
 export type CorDestaque = '#D065D6' | '#94D665' | '#728168' | '#2D254E';
 
+export const DIAS_VALIDADE_ORCAMENTO = 7;
+export const LIMITE_PEDIDOS_FREE = 10;
+export const MENSAGEM_TRANSICAO_BLOQUEADA = 'Esta mudança de status não é permitida';
+export const MENSAGEM_LIMITE_PUBLICO = 'Este artesão não está recebendo novos pedidos no momento';
+
 export interface PlanoConfigItem {
-  id: PlanoId;
+  id: 'gratuito' | 'premium';
   nome: string;
   subtitulo: string;
   limitePedidosMes: number | null;
@@ -22,52 +27,46 @@ export interface PlanoConfigItem {
   recursos: string[];
 }
 
-export const PLANOS: Record<PlanoId, PlanoConfigItem> = {
+export const PLANOS: Record<'gratuito' | 'premium', PlanoConfigItem> = {
   gratuito: {
     id: 'gratuito',
-    nome: 'Semente',
-    subtitulo: 'Para ateliês iniciando pedidos sob medida',
-    limitePedidosMes: 10,
+    nome: 'Free',
+    subtitulo: 'Para MEIs e artesãos iniciando pedidos sob medida',
+    limitePedidosMes: LIMITE_PEDIDOS_FREE,
     precoMensal: 0,
     recursos: [
-      'Até 10 novos pedidos por mês',
-      'Página pública personalizada (/a/seu-atelie)',
-      'Portfólio com até 12 peças destacadas',
-      'Calculadora de precificação e histórico de orçamentos',
+      'Até 10 pedidos registrados por mês',
+      'Zero comissão sobre vendas',
+      'Página pública com portfólio e formulário LGPD',
+      'Painel Kanban completo e calculadora de preço',
     ],
   },
-  atelie: {
-    id: 'atelie',
-    nome: 'Ateliê',
-    subtitulo: 'Para produção contínua e agenda recorrente',
-    limitePedidosMes: 50,
+  premium: {
+    id: 'premium',
+    nome: 'Premium',
+    subtitulo: 'Para ateliês com volume contínuo de encomendas',
+    limitePedidosMes: null,
     precoMensal: 49,
     recursos: [
-      'Até 50 novos pedidos por mês',
-      'Versionamento completo de orçamentos (RN07)',
-      'Painel Kanban com prazos de entrega',
-      'Notificações automáticas por e-mail',
-    ],
-  },
-  mestre: {
-    id: 'mestre',
-    nome: 'Mestre',
-    subtitulo: 'Para oficinas com alto volume de encomendas',
-    limitePedidosMes: null,
-    precoMensal: 119,
-    recursos: [
       'Pedidos mensais ilimitados',
-      'Prioridade de processamento e relatórios',
-      'Expurgo automatizado LGPD (12 meses)',
-      'Todos os recursos de portfólio e precificação',
+      'Zero comissão sobre vendas (apenas assinatura)',
+      'Versionamento de preço e validade automática de 7 dias',
+      'Expurgo automatizado LGPD e histórico completo',
     ],
   },
 };
 
+export function obterPlanoConfig(plano: PlanoId | string | undefined): PlanoConfigItem {
+  if (plano === 'premium' || plano === 'atelie' || plano === 'mestre') {
+    return PLANOS.premium;
+  }
+  return PLANOS.gratuito;
+}
+
 export const STATUS_KANBAN_ATIVOS: StatusPedido[] = [
   'Novo',
-  'Em Orçamento',
-  'Aguardando Aprovação',
+  'Orçamento Enviado',
+  'Sem retorno',
   'Aprovado',
   'Em Produção',
   'Pronto',
@@ -85,13 +84,25 @@ export const TODOS_STATUS: StatusPedido[] = [
 ];
 
 /**
- * RN04 — Tabela oficial de transições permitidas entre estados.
+ * Converte eventuais status legados armazenados antes da padronização Encomendei.
+ */
+export function normalizarStatusLegado(status: string | undefined): StatusPedido {
+  if (status === 'Em Orçamento') return 'Novo';
+  if (status === 'Aguardando Aprovação') return 'Orçamento Enviado';
+  if ((TODOS_STATUS as readonly string[]).includes(status || '')) {
+    return status as StatusPedido;
+  }
+  return 'Novo';
+}
+
+/**
+ * Tabela oficial de transições permitidas entre estados.
  * Deve permanecer sincronizada com firestore.rules.
  */
 export const TRANSICOES_RN04: Record<StatusPedido, StatusPedido[]> = {
-  'Novo': ['Em Orçamento', 'Cancelado'],
-  'Em Orçamento': ['Aguardando Aprovação', 'Recusado', 'Cancelado'],
-  'Aguardando Aprovação': ['Aprovado', 'Em Orçamento', 'Recusado', 'Cancelado'],
+  'Novo': ['Orçamento Enviado', 'Cancelado'],
+  'Orçamento Enviado': ['Aprovado', 'Recusado', 'Sem retorno', 'Cancelado'],
+  'Sem retorno': ['Orçamento Enviado', 'Aprovado', 'Recusado', 'Cancelado'],
   'Aprovado': ['Em Produção', 'Cancelado'],
   'Em Produção': ['Pronto', 'Cancelado'],
   'Pronto': ['Entregue', 'Cancelado'],
@@ -100,6 +111,14 @@ export const TRANSICOES_RN04: Record<StatusPedido, StatusPedido[]> = {
   'Cancelado': [],
 };
 
+/**
+ * Transições manuais disponíveis para o artesão mover no card/menu.
+ * ("Sem retorno" entra automaticamente após 7 dias sem resposta.)
+ */
+export function obterTransicoesManuais(statusAtual: StatusPedido): StatusPedido[] {
+  return (TRANSICOES_RN04[statusAtual] ?? []).filter((s) => s !== 'Sem retorno');
+}
+
 export function podeTransicionarStatus(atual: StatusPedido, proximo: StatusPedido): boolean {
   const permitidos = TRANSICOES_RN04[atual] ?? [];
   return permitidos.includes(proximo);
@@ -107,6 +126,55 @@ export function podeTransicionarStatus(atual: StatusPedido, proximo: StatusPedid
 
 export function ehStatusTerminal(status: StatusPedido): boolean {
   return STATUS_TERMINAIS.includes(status);
+}
+
+/**
+ * RN10 — O preço só pode ser alterado em Novo, Orçamento Enviado ou Sem retorno.
+ */
+export function podeEditarPreco(status: StatusPedido): boolean {
+  return status === 'Novo' || status === 'Orçamento Enviado' || status === 'Sem retorno';
+}
+
+/**
+ * Converte Timestamp do Firestore / Date / número para ms.
+ */
+export function extrairTimestampMs(valor: unknown): number | null {
+  if (!valor) return null;
+  if (typeof valor === 'number' && Number.isFinite(valor)) return valor;
+  if (valor instanceof Date) return valor.getTime();
+  if (typeof valor === 'object') {
+    const obj = valor as { toMillis?: () => number; toDate?: () => Date; seconds?: number };
+    if (typeof obj.toMillis === 'function') return obj.toMillis();
+    if (typeof obj.toDate === 'function') return obj.toDate().getTime();
+    if (typeof obj.seconds === 'number') return obj.seconds * 1000;
+  }
+  return null;
+}
+
+/**
+ * RN07 — Verifica se orçamento enviado expirou após 7 dias.
+ */
+export function estaOrcamentoExpirado(
+  status: StatusPedido,
+  orcamentoEnviadoEm: unknown,
+  agoraMs: number = Date.now()
+): boolean {
+  if (status !== 'Orçamento Enviado') return false;
+  const enviadoMs = extrairTimestampMs(orcamentoEnviadoEm);
+  if (!enviadoMs) return false;
+  const seteDiasMs = DIAS_VALIDADE_ORCAMENTO * 24 * 60 * 60 * 1000;
+  return agoraMs - enviadoMs >= seteDiasMs;
+}
+
+export function diasRestantesValidade(
+  orcamentoEnviadoEm: unknown,
+  agoraMs: number = Date.now()
+): number | null {
+  const enviadoMs = extrairTimestampMs(orcamentoEnviadoEm);
+  if (!enviadoMs) return null;
+  const seteDiasMs = DIAS_VALIDADE_ORCAMENTO * 24 * 60 * 60 * 1000;
+  const restanteMs = enviadoMs + seteDiasMs - agoraMs;
+  return Math.max(0, Math.ceil(restanteMs / (24 * 60 * 60 * 1000)));
 }
 
 /**
@@ -128,7 +196,7 @@ export function obterMesReferenciaBahia(data: Date = new Date()): string {
  * RN01 & RN06 — Verifica se o artesão ainda possui cota mensal disponível.
  */
 export function verificarLimitePlano(
-  plano: PlanoId,
+  plano: PlanoId | string | undefined,
   usoAtual: number
 ): {
   permitido: boolean;
@@ -136,7 +204,7 @@ export function verificarLimitePlano(
   restante: number | null;
   atingiuLimite: boolean;
 } {
-  const config = PLANOS[plano] ?? PLANOS.gratuito;
+  const config = obterPlanoConfig(plano);
   if (config.limitePedidosMes === null) {
     return {
       permitido: true,
@@ -201,14 +269,14 @@ export function validarSlug(slug: string): { valido: boolean; erro?: string } {
 }
 
 /**
- * RN03 — Consentimento LGPD explícito.
+ * Consentimento LGPD explícito.
  */
 export function validarConsentimentoLgpd(consentimento: unknown): boolean {
   return consentimento === true;
 }
 
 /**
- * RN05 — Cálculo de data estimada de entrega (AAAA-MM-DD no fuso America/Bahia).
+ * Cálculo de data estimada de entrega (AAAA-MM-DD no fuso America/Bahia).
  */
 export function calcularDataEntregaEstimada(prazoDias: number, dataBase: Date = new Date()): string {
   const diasSeguros = Math.max(1, Math.min(365, Math.round(prazoDias)));
@@ -223,7 +291,7 @@ export function calcularDataEntregaEstimada(prazoDias: number, dataBase: Date = 
 }
 
 /**
- * RN07 — Próxima versão sequencial de orçamento.
+ * Próxima versão sequencial de orçamento.
  */
 export function proximaVersaoOrcamento(versoesExistentes: number[]): number {
   if (versoesExistentes.length === 0) return 1;
@@ -231,7 +299,12 @@ export function proximaVersaoOrcamento(versoesExistentes: number[]): number {
 }
 
 /**
- * RN08 — Calculadora pura de precificação artesanal.
+ * RN02 — Calculadora pura de precificação artesanal.
+ * mão de obra = horas × valor da hora
+ * materiais = soma de (quantidade × custo unitário)
+ * custo base = mão de obra + materiais
+ * preço calculado = custo base × (1 + margem / 100)
+ * preço final = preço ajustado (se existir), senão preço calculado
  */
 export interface ItemMaterialCalculadora {
   id: string;
@@ -244,25 +317,20 @@ export interface CalculadoraInput {
   itensMateriais: ItemMaterialCalculadora[];
   horasTrabalho: number;
   valorHora: number;
-  percentualIndireto: number;
   percentualMargem: number;
-  percentualTaxa: number;
-  descontoValor: number;
-  percentualSinal?: number;
+  precoAjustado?: number | null;
 }
 
 export interface CalculadoraResultado {
   custoMateriais: number;
   custoMaoDeObra: number;
-  custoIndireto: number;
-  custoProducaoTotal: number;
-  valorComMargem: number;
-  taxaPagamento: number;
+  custoBase: number;
+  precoCalculado: number;
+  precoAjustado: number | null;
+  precoFinal: number;
   valorTotal: number;
   lucroLiquidoEstimado: number;
   margemRealPercentual: number;
-  sinalEntrada: number;
-  saldoEntrega: number;
 }
 
 function arredondarBrl(valor: number): number {
@@ -282,45 +350,35 @@ export function calcularOrcamentoArtesanal(input: CalculadoraInput): Calculadora
   const valorHora = Math.max(0, Number(input.valorHora) || 0);
   const custoMaoDeObra = arredondarBrl(horas * valorHora);
 
-  const percIndireto = Math.max(0, Math.min(100, Number(input.percentualIndireto) || 0));
-  const baseCustoDireto = custoMateriais + custoMaoDeObra;
-  const custoIndireto = arredondarBrl(baseCustoDireto * (percIndireto / 100));
-  const custoProducaoTotal = arredondarBrl(baseCustoDireto + custoIndireto);
+  const custoBase = arredondarBrl(custoMaoDeObra + custoMateriais);
 
   const percMargem = Math.max(0, Math.min(300, Number(input.percentualMargem) || 0));
-  const valorComMargem = arredondarBrl(custoProducaoTotal * (1 + percMargem / 100));
+  const precoCalculado = arredondarBrl(custoBase * (1 + percMargem / 100));
 
-  const desconto = Math.max(0, Number(input.descontoValor) || 0);
-  const valorAposDesconto = Math.max(0, arredondarBrl(valorComMargem - desconto));
+  const ajustadoBruto = input.precoAjustado;
+  const precoAjustado =
+    ajustadoBruto !== undefined &&
+    ajustadoBruto !== null &&
+    Number.isFinite(Number(ajustadoBruto)) &&
+    Number(ajustadoBruto) >= 0
+      ? arredondarBrl(Number(ajustadoBruto))
+      : null;
 
-  const percTaxa = Math.max(0, Math.min(49, Number(input.percentualTaxa) || 0));
-  // Gross-up para que após a taxa de pagamento o artesão receba o valor desejado
-  const valorTotal =
-    percTaxa > 0
-      ? arredondarBrl(valorAposDesconto / (1 - percTaxa / 100))
-      : valorAposDesconto;
-  const taxaPagamento = arredondarBrl(valorTotal - valorAposDesconto);
-
-  const lucroLiquidoEstimado = arredondarBrl(valorAposDesconto - custoProducaoTotal);
+  const precoFinal = precoAjustado !== null ? precoAjustado : precoCalculado;
+  const lucroLiquidoEstimado = arredondarBrl(precoFinal - custoBase);
   const margemRealPercentual =
-    valorTotal > 0 ? arredondarBrl((lucroLiquidoEstimado / valorTotal) * 100) : 0;
-
-  const percSinal = Math.max(0, Math.min(100, Number(input.percentualSinal ?? 50)));
-  const sinalEntrada = arredondarBrl(valorTotal * (percSinal / 100));
-  const saldoEntrega = arredondarBrl(valorTotal - sinalEntrada);
+    precoFinal > 0 ? arredondarBrl((lucroLiquidoEstimado / precoFinal) * 100) : 0;
 
   return {
     custoMateriais,
     custoMaoDeObra,
-    custoIndireto,
-    custoProducaoTotal,
-    valorComMargem,
-    taxaPagamento,
-    valorTotal,
+    custoBase,
+    precoCalculado,
+    precoAjustado,
+    precoFinal,
+    valorTotal: precoFinal,
     lucroLiquidoEstimado,
     margemRealPercentual,
-    sinalEntrada,
-    saldoEntrega,
   };
 }
 

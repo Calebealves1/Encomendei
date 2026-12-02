@@ -17,11 +17,13 @@ import { db, OperationType, registrarErroFirestore } from '../lib/firebase';
 import { comprimirImagemNoNavegador, formatarTamanhoBytes } from '../lib/imagens';
 import {
   MAX_IMAGENS_POR_PEDIDO,
+  MENSAGEM_LIMITE_PUBLICO,
   formatarMoedaBrl,
   obterMesReferenciaBahia,
   validarConsentimentoLgpd,
   validarListaImagensPedido,
   validarSlug,
+  verificarLimitePlano,
   type ImagemAnexadaPayload,
 } from '../lib/regras';
 import type { ItemPortfolioDoc, PerfilPublicoDoc } from '../lib/tipos';
@@ -101,8 +103,8 @@ export function PaginaPublicaArtesao() {
   const [categoria, setCategoria] = useState('');
   const [titulo, setTitulo] = useState('');
   const [descricao, setDescricao] = useState('');
-  const [medidas, setMedidas] = useState('');
-  const [orcamentoClienteDesejado, setOrcamentoClienteDesejado] = useState('');
+  const [cor, setCor] = useState('');
+  const [tamanho, setTamanho] = useState('');
   const [prazoDesejadoTexto, setPrazoDesejadoTexto] = useState('');
   const [consentimentoLgpd, setConsentimentoLgpd] = useState(false);
   const [imagens, setImagens] = useState<ImagemAnexadaPayload[]>([]);
@@ -199,9 +201,13 @@ export function PaginaPublicaArtesao() {
           especialidade: p.especialidade,
           cidadeUf: p.cidadeUf || '',
           bio: p.bio || '',
+          fotoBase64: p.fotoBase64 || '',
           prazoMedioDias: p.prazoMedioDias,
           aceitandoPedidos: Boolean(p.aceitandoPedidos),
           ativo: Boolean(p.ativo),
+          plano: p.plano || 'gratuito',
+          mesContagem: p.mesContagem || '',
+          pedidosNoMes: typeof p.pedidosNoMes === 'number' ? p.pedidosNoMes : 0,
           corDestaque: p.corDestaque || '#2D254E',
           categorias: Array.isArray(p.categorias) ? p.categorias : [],
         };
@@ -303,19 +309,9 @@ export function PaginaPublicaArtesao() {
     const categoriaLimpa = categoria.trim().slice(0, 60);
     const tituloLimpo = titulo.trim().slice(0, 120);
     const descricaoLimpa = descricao.trim().slice(0, 2000);
-    const medidasLimpas = medidas.trim().slice(0, 200);
+    const corLimpa = cor.trim().slice(0, 60);
+    const tamanhoLimpo = tamanho.trim().slice(0, 100);
     const prazoDesejadoLimpo = prazoDesejadoTexto.trim().slice(0, 80);
-
-    let orcamentoNum: number | null = null;
-    if (orcamentoClienteDesejado.trim() !== '') {
-      const parsed = Number(orcamentoClienteDesejado);
-      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 1000000) {
-        setErrosCampos({ orcamentoClienteDesejado: 'Informe um valor positivo válido.' });
-        setErroEnvio('Verifique os campos antes de enviar.');
-        return;
-      }
-      orcamentoNum = Math.round(parsed * 100) / 100;
-    }
 
     const camposInvalidos: Record<string, string> = {};
     if (clienteNomeLimpo.length < 2) {
@@ -328,10 +324,19 @@ export function PaginaPublicaArtesao() {
       camposInvalidos.categoria = 'Selecione ou informe a categoria da peça.';
     }
     if (tituloLimpo.length < 3) {
-      camposInvalidos.titulo = 'Informe um título breve para a encomenda.';
+      camposInvalidos.titulo = 'Informe o produto desejado (mínimo 3 caracteres).';
     }
     if (descricaoLimpa.length < 10) {
       camposInvalidos.descricao = 'Descreva os detalhes da encomenda (mínimo 10 caracteres).';
+    }
+    if (corLimpa.length < 2) {
+      camposInvalidos.cor = 'Informe a cor ou acabamento desejado.';
+    }
+    if (tamanhoLimpo.length < 1) {
+      camposInvalidos.tamanho = 'Informe o tamanho ou medidas desejadas.';
+    }
+    if (prazoDesejadoLimpo.length < 1) {
+      camposInvalidos.prazoDesejadoTexto = 'Informe o prazo desejado para o pedido.';
     }
     if (!validarConsentimentoLgpd(consentimentoLgpd)) {
       camposInvalidos.consentimentoLgpd = 'É obrigatório concordar com o uso dos dados (LGPD).';
@@ -344,7 +349,10 @@ export function PaginaPublicaArtesao() {
 
     if (Object.keys(camposInvalidos).length > 0) {
       setErrosCampos(camposInvalidos);
-      setErroEnvio(camposInvalidos.imagens || 'Verifique os campos obrigatórios antes de enviar.');
+      setErroEnvio(
+        camposInvalidos.imagens ||
+          'Preencha todos os campos obrigatórios destacados abaixo. O pedido ainda não foi registrado.'
+      );
       return;
     }
 
@@ -360,13 +368,30 @@ export function PaginaPublicaArtesao() {
         setErroEnvio('Este ateliê está com a página pública pausada no momento.');
         return;
       }
-      if (perfilAtual.aceitandoPedidos === false) {
-        setPerfil((prev) => (prev ? { ...prev, aceitandoPedidos: false } : prev));
-        setErroEnvio('Este ateliê atingiu o limite mensal de pedidos no momento.');
+
+      const mesAtualBahia = obterMesReferenciaBahia();
+      const usoAtualMes =
+        perfilAtual.mesContagem === mesAtualBahia && typeof perfilAtual.pedidosNoMes === 'number'
+          ? perfilAtual.pedidosNoMes
+          : 0;
+      const checagemLimite = verificarLimitePlano(perfilAtual.plano || 'gratuito', usoAtualMes);
+
+      if (perfilAtual.aceitandoPedidos === false || !checagemLimite.permitido) {
+        setPerfil((prev) =>
+          prev
+            ? {
+                ...prev,
+                aceitandoPedidos: perfilAtual.aceitandoPedidos,
+                mesContagem: mesAtualBahia,
+                pedidosNoMes: usoAtualMes,
+              }
+            : prev
+        );
+        setErroEnvio(MENSAGEM_LIMITE_PUBLICO);
         return;
       }
 
-      const mesRef = obterMesReferenciaBahia().replace('-', '');
+      const mesRef = mesAtualBahia.replace('-', '');
       const sufixoCodigo = Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, '0');
       const codigoPedido = `PED-${mesRef}-${sufixoCodigo}`;
 
@@ -383,8 +408,10 @@ export function PaginaPublicaArtesao() {
         categoria: categoriaLimpa,
         titulo: tituloLimpo,
         descricao: descricaoLimpa,
-        medidas: medidasLimpas,
-        orcamentoClienteDesejado: orcamentoNum,
+        cor: corLimpa,
+        tamanho: tamanhoLimpo,
+        medidas: tamanhoLimpo,
+        orcamentoClienteDesejado: null,
         prazoDesejadoTexto: prazoDesejadoLimpo,
         status: 'Novo',
         consentimentoLgpd: true,
@@ -392,6 +419,7 @@ export function PaginaPublicaArtesao() {
         consentimentoVersao: '1.0',
         prazoEstimadoDias: null,
         dataEntregaPrevista: null,
+        orcamentoEnviadoEm: null,
         notasInternas: '',
         orcamentoAtual: null,
         totalImagens: validacaoImagens.itens.length,
@@ -418,16 +446,32 @@ export function PaginaPublicaArtesao() {
         });
       }
 
+      batch.update(doc(db, 'perfisPublicos', perfil.uid), {
+        mesContagem: mesAtualBahia,
+        pedidosNoMes: usoAtualMes + 1,
+        ultimoPedidoId: pedidoRef.id,
+        atualizadoEm: serverTimestamp(),
+      });
+
       await batch.commit();
 
+      setPerfil((prev) =>
+        prev
+          ? {
+              ...prev,
+              mesContagem: mesAtualBahia,
+              pedidosNoMes: usoAtualMes + 1,
+            }
+          : prev
+      );
       setPedidoCriadoCodigo(codigoPedido);
       setClienteNome('');
       setClienteEmail('');
       setClienteWhatsApp('');
       setTitulo('');
       setDescricao('');
-      setMedidas('');
-      setOrcamentoClienteDesejado('');
+      setCor('');
+      setTamanho('');
       setPrazoDesejadoTexto('');
       setConsentimentoLgpd(false);
       setImagens([]);
@@ -438,7 +482,7 @@ export function PaginaPublicaArtesao() {
         info.error.includes('Missing or insufficient permissions')
       ) {
         setErroEnvio(
-          'Não foi possível registrar o pedido: verifique se todos os campos obrigatórios e o consentimento LGPD estão preenchidos.'
+          'Não foi possível registrar o pedido: verifique se o artesão ainda possui cota mensal disponível e se os campos obrigatórios e o consentimento LGPD estão completos.'
         );
       } else if (info.error.includes('offline') || info.error.includes('unavailable')) {
         setErroEnvio('Sem conexão com o banco de dados no momento. Tente novamente em instantes.');
@@ -449,6 +493,14 @@ export function PaginaPublicaArtesao() {
       setEnviando(false);
     }
   };
+
+  const mesAtualBahia = obterMesReferenciaBahia();
+  const usoPublicoMes =
+    perfil && perfil.mesContagem === mesAtualBahia && typeof perfil.pedidosNoMes === 'number'
+      ? perfil.pedidosNoMes
+      : 0;
+  const checagemLimitePublico = verificarLimitePlano(perfil?.plano || 'gratuito', usoPublicoMes);
+  const podeReceberPedidos = Boolean(perfil?.aceitandoPedidos) && checagemLimitePublico.permitido;
 
   const categoriasDisponiveis = Array.from(
     new Set(portfolio.map((item) => item.categoria).filter(Boolean))
@@ -511,51 +563,70 @@ export function PaginaPublicaArtesao() {
             </div>
           )}
 
-          {/* Cabeçalho público do artesão (sem PII) */}
+          {/* Cabeçalho público do artesão (REQ01: foto, nome, descrição e botão Pedir orçamento) */}
           <section className="bg-white border border-[#E4DFEC] rounded-2xl p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-            <div className="space-y-3 max-w-2xl">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-[#728168]">
-                <span>{perfil.especialidade}</span>
-                {perfil.cidadeUf && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{perfil.cidadeUf}</span>
-                  </>
-                )}
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">
-                  Prazo médio de {perfil.prazoMedioDias} dias
-                </span>
-              </div>
-              <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#2D254E]">
-                {perfil.nomeAtelie}
-              </h1>
-              {perfil.bio && (
-                <p className="text-sm sm:text-base text-[#728168] leading-relaxed">
-                  {perfil.bio}
-                </p>
+            <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 max-w-2xl">
+              {perfil.fotoBase64 ? (
+                <img
+                  src={perfil.fotoBase64}
+                  alt={perfil.nomeAtelie}
+                  referrerPolicy="no-referrer"
+                  className="w-20 h-20 rounded-2xl object-cover border border-[#E4DFEC] shrink-0"
+                />
+              ) : (
+                <div
+                  className="w-20 h-20 rounded-2xl flex items-center justify-center font-display text-2xl font-semibold text-white shrink-0"
+                  style={{ backgroundColor: perfil.corDestaque || '#2D254E' }}
+                  aria-hidden="true"
+                >
+                  {perfil.nomeAtelie.slice(0, 2).toUpperCase()}
+                </div>
               )}
+
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#728168]">
+                  <span>{perfil.especialidade}</span>
+                  {perfil.cidadeUf && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{perfil.cidadeUf}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">
+                    Prazo médio de {perfil.prazoMedioDias} dias
+                  </span>
+                </div>
+                <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#2D254E]">
+                  {perfil.nomeAtelie}
+                </h1>
+                {perfil.bio && (
+                  <p className="text-sm sm:text-base text-[#728168] leading-relaxed">
+                    {perfil.bio}
+                  </p>
+                )}
+              </div>
             </div>
 
             <div className="shrink-0 flex flex-col items-start lg:items-end gap-3">
               <div
                 className={`px-4 py-2 rounded-lg text-xs font-semibold border ${
-                  perfil.aceitandoPedidos
+                  podeReceberPedidos
                     ? 'bg-[#94D665]/25 border-[#94D665] text-[#2D254E]'
                     : 'bg-[#F4F2F7] border-[#E4DFEC] text-[#728168]'
                 }`}
               >
-                {perfil.aceitandoPedidos
+                {podeReceberPedidos
                   ? 'Agenda aberta para novas encomendas'
-                  : 'Agenda fechada no momento (cota mensal atingida)'}
+                  : MENSAGEM_LIMITE_PUBLICO}
               </div>
-              {perfil.aceitandoPedidos && (
+              {podeReceberPedidos && (
                 <a
                   href="#solicitar-pedido"
                   className="px-5 py-2.5 rounded-lg text-sm font-semibold text-white transition-colors"
                   style={{ backgroundColor: perfil.corDestaque || '#2D254E' }}
                 >
-                  Solicitar orçamento sob medida
+                  Pedir orçamento
                 </a>
               )}
             </div>
@@ -653,15 +724,15 @@ export function PaginaPublicaArtesao() {
               </p>
             </div>
 
-            {!perfil.aceitandoPedidos ? (
+            {!podeReceberPedidos ? (
               <div className="bg-[#F4F2F7] border border-[#E4DFEC] rounded-xl p-6 flex items-start gap-3">
                 <Lock className="w-5 h-5 text-[#728168] shrink-0 mt-0.5" />
                 <div>
                   <p className="text-sm font-semibold text-[#2D254E]">
-                    Pedidos temporariamente pausados
+                    {MENSAGEM_LIMITE_PUBLICO}
                   </p>
                   <p className="text-xs text-[#728168] mt-1">
-                    Este ateliê atingiu o limite mensal de encomendas no momento (RN06). Tente novamente na virada do mês.
+                    O limite mensal de encomendas deste artesão foi atingido. O recebimento reabre no dia 1º do próximo mês.
                   </p>
                 </div>
               </div>
@@ -676,7 +747,7 @@ export function PaginaPublicaArtesao() {
                 <p className="text-sm text-[#2D254E]/85">
                   Código de acompanhamento:{' '}
                   <strong className="font-mono">{pedidoCriadoCodigo}</strong>. O ateliê recebeu sua
-                  solicitação e entrará em contato pelo e-mail informado com o orçamento.
+                  solicitação e fará o contato com o orçamento diretamente pelos canais combinados.
                 </p>
                 <button
                   type="button"
@@ -687,7 +758,7 @@ export function PaginaPublicaArtesao() {
                 </button>
               </div>
             ) : (
-              <form onSubmit={handleEnviarPedido} className="space-y-5">
+              <form noValidate onSubmit={handleEnviarPedido} className="space-y-5">
                 {erroEnvio && (
                   <div className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-3 rounded-xl">
                     {erroEnvio}
@@ -701,12 +772,12 @@ export function PaginaPublicaArtesao() {
                     </span>
                     <input
                       type="text"
-                      required
-                      minLength={2}
                       maxLength={100}
                       value={clienteNome}
                       onChange={(e) => setClienteNome(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg focus:outline-none focus:border-[#D065D6]"
+                      className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
+                        errosCampos.clienteNome ? 'border-red-400' : 'border-[#E4DFEC]'
+                      }`}
                     />
                     {errosCampos.clienteNome && (
                       <span className="text-xs text-red-600 mt-1 block">{errosCampos.clienteNome}</span>
@@ -715,15 +786,16 @@ export function PaginaPublicaArtesao() {
 
                   <label className="block">
                     <span className="block text-xs font-medium text-[#728168] mb-1">
-                      Seu e-mail *
+                      Seu e-mail de contato *
                     </span>
                     <input
                       type="email"
-                      required
                       maxLength={120}
                       value={clienteEmail}
                       onChange={(e) => setClienteEmail(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg focus:outline-none focus:border-[#D065D6]"
+                      className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
+                        errosCampos.clienteEmail ? 'border-red-400' : 'border-[#E4DFEC]'
+                      }`}
                     />
                     {errosCampos.clienteEmail && (
                       <span className="text-xs text-red-600 mt-1 block">{errosCampos.clienteEmail}</span>
@@ -732,7 +804,7 @@ export function PaginaPublicaArtesao() {
 
                   <label className="block">
                     <span className="block text-xs font-medium text-[#728168] mb-1">
-                      WhatsApp (opcional)
+                      WhatsApp / Telefone (opcional)
                     </span>
                     <input
                       type="tel"
@@ -748,17 +820,17 @@ export function PaginaPublicaArtesao() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <label className="block">
                     <span className="block text-xs font-medium text-[#728168] mb-1">
-                      Título da peça *
+                      Produto desejado *
                     </span>
                     <input
                       type="text"
-                      required
-                      minLength={3}
                       maxLength={120}
                       value={titulo}
                       onChange={(e) => setTitulo(e.target.value)}
                       placeholder="Ex.: Jogo de 4 xícaras esmaltadas em tom sálvia"
-                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg focus:outline-none focus:border-[#D065D6]"
+                      className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
+                        errosCampos.titulo ? 'border-red-400' : 'border-[#E4DFEC]'
+                      }`}
                     />
                     {errosCampos.titulo && (
                       <span className="text-xs text-red-600 mt-1 block">{errosCampos.titulo}</span>
@@ -771,19 +843,22 @@ export function PaginaPublicaArtesao() {
                     </span>
                     <input
                       type="text"
-                      required
-                      minLength={2}
                       maxLength={60}
                       value={categoria}
                       onChange={(e) => setCategoria(e.target.value)}
                       list="categorias-perfil"
-                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg focus:outline-none focus:border-[#D065D6]"
+                      className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
+                        errosCampos.categoria ? 'border-red-400' : 'border-[#E4DFEC]'
+                      }`}
                     />
                     <datalist id="categorias-perfil">
                       {(perfil.categorias || []).map((c) => (
                         <option key={c} value={c} />
                       ))}
                     </datalist>
+                    {errosCampos.categoria && (
+                      <span className="text-xs text-red-600 mt-1 block">{errosCampos.categoria}</span>
+                    )}
                   </label>
                 </div>
 
@@ -792,14 +867,14 @@ export function PaginaPublicaArtesao() {
                     Descrição detalhada do pedido *
                   </span>
                   <textarea
-                    required
-                    minLength={10}
                     maxLength={2000}
                     rows={4}
                     value={descricao}
                     onChange={(e) => setDescricao(e.target.value)}
-                    placeholder="Conte sobre cores, materiais, uso pretendido e detalhes importantes..."
-                    className="w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg focus:outline-none focus:border-[#D065D6]"
+                    placeholder="Conte sobre materiais, uso pretendido e detalhes importantes..."
+                    className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
+                      errosCampos.descricao ? 'border-red-400' : 'border-[#E4DFEC]'
+                    }`}
                   />
                   {errosCampos.descricao && (
                     <span className="text-xs text-red-600 mt-1 block">{errosCampos.descricao}</span>
@@ -807,51 +882,47 @@ export function PaginaPublicaArtesao() {
                 </label>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <label className="relative block">
+                  <label className="block">
                     <span className="block text-xs font-medium text-[#728168] mb-1">
-                      Medidas aproximadas (cm)
+                      Cor / acabamento *
                     </span>
                     <input
                       type="text"
-                      inputMode="decimal"
-                      maxLength={200}
-                      value={medidas}
-                      onChange={(e) => setMedidas(e.target.value)}
-                      placeholder="22 x 14"
-                      className="w-full pl-3.5 pr-11 py-2.5 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6]"
+                      maxLength={60}
+                      value={cor}
+                      onChange={(e) => setCor(e.target.value)}
+                      placeholder="Ex.: Verde sálvia fosco"
+                      className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6] ${
+                        errosCampos.cor ? 'border-red-400' : 'border-[#E4DFEC]'
+                      }`}
                     />
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute right-3.5 bottom-0 h-[42px] flex items-center text-xs font-mono font-medium text-[#728168]"
-                    >
-                      cm
-                    </span>
-                  </label>
-
-                  <label className="relative block">
-                    <span className="block text-xs font-medium text-[#728168] mb-1">
-                      Expectativa de valor (R$)
-                    </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      value={orcamentoClienteDesejado}
-                      onChange={(e) => setOrcamentoClienteDesejado(e.target.value)}
-                      placeholder="0,00"
-                      className="w-full pl-10 pr-3.5 py-2.5 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6]"
-                    />
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-3.5 bottom-0 h-[42px] flex items-center text-xs font-mono font-medium text-[#728168]"
-                    >
-                      R$
-                    </span>
+                    {errosCampos.cor && (
+                      <span className="text-xs text-red-600 mt-1 block">{errosCampos.cor}</span>
+                    )}
                   </label>
 
                   <label className="block">
                     <span className="block text-xs font-medium text-[#728168] mb-1">
-                      Prazo desejado (data)
+                      Tamanho / medidas *
+                    </span>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={tamanho}
+                      onChange={(e) => setTamanho(e.target.value)}
+                      placeholder="Ex.: M ou 22 x 14 cm"
+                      className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6] ${
+                        errosCampos.tamanho ? 'border-red-400' : 'border-[#E4DFEC]'
+                      }`}
+                    />
+                    {errosCampos.tamanho && (
+                      <span className="text-xs text-red-600 mt-1 block">{errosCampos.tamanho}</span>
+                    )}
+                  </label>
+
+                  <label className="block">
+                    <span className="block text-xs font-medium text-[#728168] mb-1">
+                      Prazo desejado *
                     </span>
                     <input
                       type="date"
@@ -859,8 +930,15 @@ export function PaginaPublicaArtesao() {
                       maxLength={80}
                       value={prazoDesejadoTexto}
                       onChange={(e) => setPrazoDesejadoTexto(e.target.value)}
-                      className="w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6]"
+                      className={`w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-[#FAF9FC] border rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6] ${
+                        errosCampos.prazoDesejadoTexto ? 'border-red-400' : 'border-[#E4DFEC]'
+                      }`}
                     />
+                    {errosCampos.prazoDesejadoTexto && (
+                      <span className="text-xs text-red-600 mt-1 block">
+                        {errosCampos.prazoDesejadoTexto}
+                      </span>
+                    )}
                   </label>
                 </div>
 
