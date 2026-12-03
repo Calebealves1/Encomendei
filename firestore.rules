@@ -544,35 +544,42 @@ service cloud.firestore {
 
       // Pedidos: criação pública ou replicação RN11 validada com limite mensal + gestão exclusiva pelo dono
       match /pedidos/{pedidoId} {
+        function pedidoPublicoContextoValido(perfilAntes, perfilDepois) {
+          return podeReceberPedidoNoMes(perfilAntes)
+            && perfilDepois.mesContagem == currentBahiaMes()
+            && perfilDepois.pedidosNoMes == perfilUsoAtualMes(perfilAntes) + 1
+            && perfilDepois.ultimoPedidoId == pedidoId
+            && (
+              (
+                !('pedidoOrigemId' in incoming())
+                && perfilAntes.ativo == true
+                && (
+                  perfilAntes.aceitandoPedidos == true
+                  || !('mesContagem' in perfilAntes)
+                  || perfilAntes.mesContagem != currentBahiaMes()
+                  || perfilPlano(perfilAntes) != 'gratuito'
+                )
+              )
+              || (
+                isVerifiedOwner(uid)
+                && ('pedidoOrigemId' in incoming())
+                && incoming().pedidoOrigemId is string
+                && isValidId(incoming().pedidoOrigemId)
+                && exists(/databases/$(database)/documents/artesaos/$(uid)/pedidos/$(incoming().pedidoOrigemId))
+                && isTerminalStatus(get(/databases/$(database)/documents/artesaos/$(uid)/pedidos/$(incoming().pedidoOrigemId)).data.status)
+              )
+            );
+        }
+
         allow get: if isValidId(uid) && isValidId(pedidoId) && isSignedIn() && request.auth.uid == uid;
         allow list: if isSignedIn() && request.auth.uid == uid;
         allow create: if isValidId(uid)
           && isValidId(pedidoId)
           && isValidPedidoCreate(incoming(), uid)
           && exists(/databases/$(database)/documents/perfisPublicos/$(uid))
-          && podeReceberPedidoNoMes(get(/databases/$(database)/documents/perfisPublicos/$(uid)).data)
-          && getAfter(/databases/$(database)/documents/perfisPublicos/$(uid)).data.mesContagem == currentBahiaMes()
-          && getAfter(/databases/$(database)/documents/perfisPublicos/$(uid)).data.pedidosNoMes == perfilUsoAtualMes(get(/databases/$(database)/documents/perfisPublicos/$(uid)).data) + 1
-          && getAfter(/databases/$(database)/documents/perfisPublicos/$(uid)).data.ultimoPedidoId == pedidoId
-          && (
-            (
-              !('pedidoOrigemId' in incoming())
-              && get(/databases/$(database)/documents/perfisPublicos/$(uid)).data.ativo == true
-              && (
-                get(/databases/$(database)/documents/perfisPublicos/$(uid)).data.aceitandoPedidos == true
-                || !('mesContagem' in get(/databases/$(database)/documents/perfisPublicos/$(uid)).data)
-                || get(/databases/$(database)/documents/perfisPublicos/$(uid)).data.mesContagem != currentBahiaMes()
-                || perfilPlano(get(/databases/$(database)/documents/perfisPublicos/$(uid)).data) != 'gratuito'
-              )
-            )
-            || (
-              isVerifiedOwner(uid)
-              && ('pedidoOrigemId' in incoming())
-              && incoming().pedidoOrigemId is string
-              && isValidId(incoming().pedidoOrigemId)
-              && exists(/databases/$(database)/documents/artesaos/$(uid)/pedidos/$(incoming().pedidoOrigemId))
-              && isTerminalStatus(get(/databases/$(database)/documents/artesaos/$(uid)/pedidos/$(incoming().pedidoOrigemId)).data.status)
-            )
+          && pedidoPublicoContextoValido(
+            get(/databases/$(database)/documents/perfisPublicos/$(uid)).data,
+            getAfter(/databases/$(database)/documents/perfisPublicos/$(uid)).data
           );
         allow delete: if isValidId(uid) && isValidId(pedidoId) && isVerifiedOwner(uid)
           && !exists(/databases/$(database)/documents/artesaos/$(uid));

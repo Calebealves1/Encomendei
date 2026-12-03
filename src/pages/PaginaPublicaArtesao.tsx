@@ -1,4 +1,4 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   addDoc,
@@ -130,10 +130,13 @@ export function PaginaPublicaArtesao({
   const [consentimentoLgpd, setConsentimentoLgpd] = useState(false);
   const [imagens, setImagens] = useState<ImagemAnexadaPayload[]>([]);
   const [comprimindo, setComprimindo] = useState(false);
+  const [erroImagem, setErroImagem] = useState<string | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [errosCampos, setErrosCampos] = useState<Record<string, string>>({});
   const [erroEnvio, setErroEnvio] = useState<string | null>(null);
   const [pedidoCriadoCodigo, setPedidoCriadoCodigo] = useState<string | null>(null);
+  const secaoPedidoRef = useRef<HTMLElement | null>(null);
+  const erroBotaoRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (modoFormulario) return;
@@ -293,11 +296,12 @@ export function PaginaPublicaArtesao({
 
     const espacoRestante = MAX_IMAGENS_POR_PEDIDO - imagens.length;
     if (espacoRestante <= 0) {
-      setErroEnvio(`Limite máximo de ${MAX_IMAGENS_POR_PEDIDO} imagens por pedido.`);
+      setErroImagem(`Limite máximo de ${MAX_IMAGENS_POR_PEDIDO} imagens por pedido.`);
       return;
     }
 
     setComprimindo(true);
+    setErroImagem(null);
     setErroEnvio(null);
     try {
       const selecionados = files.slice(0, espacoRestante);
@@ -308,26 +312,48 @@ export function PaginaPublicaArtesao({
       }
       setImagens((prev) => [...prev, ...comprimidos]);
     } catch (err) {
-      setErroEnvio(err instanceof Error ? err.message : 'Erro ao processar imagem.');
+      const msg = err instanceof Error ? err.message : 'Erro ao processar imagem.';
+      setErroImagem(msg);
+      setErroEnvio(msg);
     } finally {
       setComprimindo(false);
     }
   };
 
   const removerImagem = (index: number) => {
+    setErroImagem(null);
     setImagens((prev) => prev.filter((_, i) => i !== index));
+  };
+
+  const rolarParaErro = () => {
+    window.requestAnimationFrame(() => {
+      const primeiroInvalido = secaoPedidoRef.current?.querySelector('[data-campo-invalido="true"]');
+      if (primeiroInvalido instanceof HTMLElement) {
+        primeiroInvalido.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (
+          primeiroInvalido instanceof HTMLInputElement ||
+          primeiroInvalido instanceof HTMLTextAreaElement ||
+          primeiroInvalido instanceof HTMLSelectElement
+        ) {
+          primeiroInvalido.focus({ preventScroll: true });
+        }
+        return;
+      }
+      erroBotaoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
   };
 
   const handleEnviarPedido = async (e: FormEvent) => {
     e.preventDefault();
-    if (!perfil) return;
+    if (!perfil || enviando || comprimindo) return;
     setErrosCampos({});
     setErroEnvio(null);
 
     if (ehExemplo) {
       setErroEnvio(
-        'Esta é uma página demonstrativa. Crie sua conta para gerar sua página pública real e receber pedidos.'
+        'Esta é uma página demonstrativa. Crie sua conta ou selecione um ateliê publicado para enviar um pedido real.'
       );
+      rolarParaErro();
       return;
     }
 
@@ -378,8 +404,9 @@ export function PaginaPublicaArtesao({
       setErrosCampos(camposInvalidos);
       setErroEnvio(
         camposInvalidos.imagens ||
-          'Preencha todos os campos obrigatórios destacados abaixo. O pedido ainda não foi registrado.'
+          'Preencha todos os campos obrigatórios destacados em vermelho antes de enviar.'
       );
+      rolarParaErro();
       return;
     }
 
@@ -515,6 +542,10 @@ export function PaginaPublicaArtesao({
       setPrazoDesejadoTexto('');
       setConsentimentoLgpd(false);
       setImagens([]);
+      setErroImagem(null);
+      window.requestAnimationFrame(() => {
+        secaoPedidoRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
     } catch (err) {
       const info = registrarErroFirestore(err, OperationType.CREATE, `artesaos/${perfil.uid}/pedidos`);
       if (
@@ -522,13 +553,14 @@ export function PaginaPublicaArtesao({
         info.error.includes('Missing or insufficient permissions')
       ) {
         setErroEnvio(
-          'Não foi possível registrar o pedido no momento. Verifique se todos os campos obrigatórios e o consentimento LGPD estão preenchidos.'
+          'Não foi possível registrar o pedido no momento. Verifique se todos os campos obrigatórios, a foto anexada e o consentimento LGPD estão válidos.'
         );
       } else if (info.error.includes('offline') || info.error.includes('unavailable')) {
         setErroEnvio('Sem conexão com o banco de dados no momento. Tente novamente em instantes.');
       } else {
         setErroEnvio('Não foi possível registrar o pedido agora. Tente novamente em instantes.');
       }
+      rolarParaErro();
     } finally {
       setEnviando(false);
     }
@@ -965,7 +997,11 @@ export function PaginaPublicaArtesao({
           )}
 
           {/* Formulário público de pedido sem conta */}
-          <section id="solicitar-pedido" className="bg-white border border-[#E4DFEC] rounded-2xl p-6 sm:p-8">
+          <section
+            id="solicitar-pedido"
+            ref={secaoPedidoRef}
+            className="bg-white border border-[#E4DFEC] rounded-2xl p-6 sm:p-8"
+          >
             <div className="max-w-2xl mb-6">
               <h2 className="font-display text-2xl font-semibold text-[#2D254E] mb-1">
                 Solicitar encomenda sob medida
@@ -1010,9 +1046,17 @@ export function PaginaPublicaArtesao({
               </div>
             ) : (
               <form noValidate onSubmit={handleEnviarPedido} className="space-y-5">
-                {erroEnvio && (
-                  <div className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-3 rounded-xl">
-                    {erroEnvio}
+                {ehExemplo && (
+                  <div className="bg-[#F4F2F7] border border-[#E4DFEC] text-[#2D254E] text-xs px-4 py-3 rounded-xl flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Formulário em modo demonstrativo: os envios de teste ficam bloqueados até você selecionar um ateliê publicado.
+                    </span>
+                    <Link
+                      to="/explorar"
+                      className="font-semibold underline underline-offset-2 text-[#2D254E] whitespace-nowrap"
+                    >
+                      Buscar ateliê publicado
+                    </Link>
                   </div>
                 )}
 
@@ -1025,6 +1069,7 @@ export function PaginaPublicaArtesao({
                       type="text"
                       maxLength={100}
                       value={clienteNome}
+                      data-campo-invalido={errosCampos.clienteNome ? 'true' : undefined}
                       onChange={(e) => setClienteNome(e.target.value)}
                       className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
                         errosCampos.clienteNome ? 'border-red-400' : 'border-[#E4DFEC]'
@@ -1066,6 +1111,7 @@ export function PaginaPublicaArtesao({
                       type={contatoTipo === 'email' ? 'email' : contatoTipo === 'telefone' ? 'tel' : 'text'}
                       maxLength={120}
                       value={contatoValor}
+                      data-campo-invalido={errosCampos.contatoValor ? 'true' : undefined}
                       onChange={(e) => setContatoValor(e.target.value)}
                       placeholder={contatoSelecionadoConfig.placeholder}
                       className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
@@ -1087,6 +1133,7 @@ export function PaginaPublicaArtesao({
                       type="text"
                       maxLength={120}
                       value={titulo}
+                      data-campo-invalido={errosCampos.titulo ? 'true' : undefined}
                       onChange={(e) => setTitulo(e.target.value)}
                       placeholder="Ex.: Jogo de 4 xícaras esmaltadas em tom sálvia"
                       className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
@@ -1106,6 +1153,7 @@ export function PaginaPublicaArtesao({
                       type="text"
                       maxLength={60}
                       value={categoria}
+                      data-campo-invalido={errosCampos.categoria ? 'true' : undefined}
                       onChange={(e) => setCategoria(e.target.value)}
                       list="categorias-perfil"
                       className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
@@ -1131,6 +1179,7 @@ export function PaginaPublicaArtesao({
                     maxLength={2000}
                     rows={4}
                     value={descricao}
+                    data-campo-invalido={errosCampos.descricao ? 'true' : undefined}
                     onChange={(e) => setDescricao(e.target.value)}
                     placeholder="Conte sobre materiais, uso pretendido e detalhes importantes..."
                     className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg focus:outline-none focus:border-[#D065D6] ${
@@ -1151,6 +1200,7 @@ export function PaginaPublicaArtesao({
                       type="text"
                       maxLength={60}
                       value={cor}
+                      data-campo-invalido={errosCampos.cor ? 'true' : undefined}
                       onChange={(e) => setCor(e.target.value)}
                       placeholder="Ex.: Verde sálvia fosco"
                       className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6] ${
@@ -1170,6 +1220,7 @@ export function PaginaPublicaArtesao({
                       type="text"
                       maxLength={100}
                       value={tamanho}
+                      data-campo-invalido={errosCampos.tamanho ? 'true' : undefined}
                       onChange={(e) => setTamanho(e.target.value)}
                       placeholder="Ex.: M ou 22 x 14 cm"
                       className={`w-full px-3.5 py-2.5 text-sm bg-[#FAF9FC] border rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6] ${
@@ -1190,6 +1241,7 @@ export function PaginaPublicaArtesao({
                       min={new Date().toISOString().split('T')[0]}
                       maxLength={80}
                       value={prazoDesejadoTexto}
+                      data-campo-invalido={errosCampos.prazoDesejadoTexto ? 'true' : undefined}
                       onChange={(e) => setPrazoDesejadoTexto(e.target.value)}
                       className={`w-full px-3.5 py-2.5 text-sm font-mono tabular-nums bg-[#FAF9FC] border rounded-lg text-[#2D254E] focus:outline-none focus:border-[#D065D6] ${
                         errosCampos.prazoDesejadoTexto ? 'border-red-400' : 'border-[#E4DFEC]'
@@ -1230,6 +1282,12 @@ export function PaginaPublicaArtesao({
                     )}
                   </div>
 
+                  {erroImagem && (
+                    <p className="text-xs bg-red-50 border border-red-200 text-red-700 px-3 py-2 rounded-lg">
+                      {erroImagem}
+                    </p>
+                  )}
+
                   {imagens.length > 0 && (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                       {imagens.map((img, idx) => (
@@ -1241,7 +1299,7 @@ export function PaginaPublicaArtesao({
                             src={img.dataBase64}
                             alt={img.nome}
                             referrerPolicy="no-referrer"
-                            className="w-full aspect-square object-cover"
+                            className="w-full h-36 object-cover"
                           />
                           <div className="px-2 py-1 text-[11px] text-[#728168] flex items-center justify-between gap-1 bg-white border-t border-[#E4DFEC]">
                             <span className="truncate font-mono">{formatarTamanhoBytes(img.tamanhoBytes)}</span>
@@ -1261,7 +1319,12 @@ export function PaginaPublicaArtesao({
                 </div>
 
                 {/* Consentimento LGPD obrigatório (RT-LGPD) */}
-                <label className="flex items-start gap-3 p-4 rounded-xl bg-[#FAF9FC] border border-[#E4DFEC] cursor-pointer">
+                <label
+                  data-campo-invalido={errosCampos.consentimentoLgpd ? 'true' : undefined}
+                  className={`flex items-start gap-3 p-4 rounded-xl bg-[#FAF9FC] border cursor-pointer ${
+                    errosCampos.consentimentoLgpd ? 'border-red-400' : 'border-[#E4DFEC]'
+                  }`}
+                >
                   <input
                     type="checkbox"
                     checked={consentimentoLgpd}
@@ -1282,12 +1345,26 @@ export function PaginaPublicaArtesao({
                   <p className="text-xs text-red-600">{errosCampos.consentimentoLgpd}</p>
                 )}
 
+                {erroEnvio && (
+                  <div
+                    ref={erroBotaoRef}
+                    role="alert"
+                    className="bg-red-50 border border-red-200 text-red-700 text-sm px-4 py-3 rounded-xl"
+                  >
+                    {erroEnvio}
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={enviando || comprimindo}
                   className="px-6 py-3 rounded-lg bg-[#2D254E] text-white text-sm font-semibold hover:bg-[#2D254E]/90 transition-colors disabled:opacity-50 cursor-pointer"
                 >
-                  {enviando ? 'Enviando solicitação...' : 'Enviar pedido ao ateliê'}
+                  {comprimindo
+                    ? 'Processando foto...'
+                    : enviando
+                      ? 'Enviando solicitação...'
+                      : 'Enviar pedido ao ateliê'}
                 </button>
               </form>
             )}

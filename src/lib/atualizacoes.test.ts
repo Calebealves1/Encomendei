@@ -368,6 +368,18 @@ describe('T8 — Endpoints serverless e sincronia de regras/blueprint', () => {
     expect(planosPage).toContain('Plano {plano.nome}');
     expect(calcCode).not.toContain('Plano Premium');
   });
+
+  it('exibe feedback visível próximo ao botão de envio do pedido e comprime fotos progressivamente', () => {
+    const paginaPublica = lerArquivo('src/pages/PaginaPublicaArtesao.tsx');
+    const imagens = lerArquivo('src/lib/imagens.ts');
+
+    expect(paginaPublica).toContain('erroBotaoRef');
+    expect(paginaPublica).toContain('rolarParaErro');
+    expect(paginaPublica).toContain('data-campo-invalido');
+    expect(paginaPublica).toContain('erroImagem');
+    expect(imagens).toContain('inferirMimeImagem');
+    expect(imagens).toContain('960, 720, 512');
+  });
 });
 
 
