@@ -72,13 +72,19 @@ export function LandingPage() {
               receba pedidos com até {MAX_IMAGENS_POR_PEDIDO} fotos e consentimento LGPD sem o cliente
               precisar criar conta, calcule orçamentos versionados e acompanhe cada peça no Kanban.
             </p>
-            <div className="flex flex-wrap items-center gap-4">
+            <div className="flex flex-wrap items-center gap-3">
               <Link
                 to="/entrar?modo=cadastro"
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-lg bg-[#2D254E] text-white text-sm font-semibold hover:bg-[#2D254E]/90 transition-colors"
               >
                 Criar seu ateliê
                 <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to="/entrar?modo=login"
+                className="px-5 py-3.5 rounded-lg border border-[#E4DFEC] bg-white text-sm font-medium text-[#2D254E] hover:bg-[#F4F2F7] transition-colors"
+              >
+                Entrar
               </Link>
               <Link
                 to="/explorar"
@@ -219,6 +225,9 @@ export function LandingPage() {
             </Link>
             <Link to="/explorar" className="hover:text-[#2D254E] transition-colors">
               Buscar portfólio
+            </Link>
+            <Link to="/entrar?modo=login" className="hover:text-[#2D254E] transition-colors">
+              Entrar
             </Link>
             <Link to="/entrar?modo=cadastro" className="hover:text-[#2D254E] transition-colors">
               Criar seu ateliê

@@ -38,7 +38,7 @@ export function AuthPage() {
     sair,
   } = useAuth();
 
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const modoInicial: ModoAuth =
     searchParams.get('modo') === 'cadastro' ? 'cadastro' : 'login';
 
@@ -61,14 +61,14 @@ export function AuthPage() {
     document.title = modo === 'cadastro' ? 'Criar seu ateliê — Encomendei' : 'Entrar — Encomendei';
   }, [modo]);
 
+  const modoQueryParam = searchParams.get('modo');
   useEffect(() => {
-    const modoParam = searchParams.get('modo');
-    if (modoParam === 'cadastro') {
+    if (modoQueryParam === 'cadastro') {
       setModo('cadastro');
-    } else if (modoParam === 'login') {
+    } else if (modoQueryParam === 'login' || modoQueryParam === null) {
       setModo('login');
     }
-  }, [searchParams]);
+  }, [modoQueryParam]);
 
   useEffect(() => {
     if (!authPronto || !user || emailVerificado) return;
@@ -315,6 +315,7 @@ export function AuthPage() {
                 type="button"
                 onClick={() => {
                   setModo('login');
+                  setSearchParams({ modo: 'login' }, { replace: true });
                   setErro(null);
                   setSucesso(null);
                   setSugerirNovaAba(false);
@@ -329,6 +330,7 @@ export function AuthPage() {
                 type="button"
                 onClick={() => {
                   setModo('cadastro');
+                  setSearchParams({ modo: 'cadastro' }, { replace: true });
                   setErro(null);
                   setSucesso(null);
                   setSugerirNovaAba(false);

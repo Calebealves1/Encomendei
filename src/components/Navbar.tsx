@@ -8,9 +8,11 @@ export function Navbar() {
   const naLanding = location.pathname === '/';
   const naCalculadora = location.pathname === '/calculadora';
   const nosPlanos = location.pathname === '/planos';
+  const naTelaAuth = location.pathname === '/entrar';
   const noPainel = location.pathname === '/painel';
 
   const params = new URLSearchParams(location.search);
+  const modoAuth = params.get('modo');
   const abaParam = params.get('aba');
   const abaLogadaAtiva: 'portfolio' | 'pedidos' | 'painel' | null = noPainel
     ? abaParam === 'portfolio'
@@ -40,7 +42,7 @@ export function Navbar() {
 
   return (
     <header className="sticky top-0 z-40 bg-[#FAF9FC]/95 backdrop-blur-md border-b border-[#E4DFEC]">
-      <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4 lg:gap-8">
         {/* Zona 1: Wordmark em linha única */}
         <Link
           to={estaLogado ? '/painel' : '/'}
@@ -50,7 +52,7 @@ export function Navbar() {
         </Link>
 
         {/* Zona 2: Navegação conforme estado de autenticação */}
-        <nav className="hidden md:flex items-center gap-2 text-sm font-medium text-[#728168]">
+        <nav className="hidden md:flex items-center gap-1 lg:gap-2 text-sm font-medium text-[#728168]">
           {estaLogado ? (
             <>
               <Link
@@ -97,6 +99,12 @@ export function Navbar() {
                 className={classeAbaVisitante(location.pathname === '/explorar')}
               >
                 Buscar portfólio
+              </Link>
+              <Link
+                to="/entrar?modo=login"
+                className={classeAbaVisitante(naTelaAuth && modoAuth !== 'cadastro')}
+              >
+                Entrar
               </Link>
             </>
           )}
@@ -182,6 +190,12 @@ export function Navbar() {
               className={classeAbaVisitante(location.pathname === '/explorar')}
             >
               Buscar portfólio
+            </Link>
+            <Link
+              to="/entrar?modo=login"
+              className={classeAbaVisitante(naTelaAuth && modoAuth !== 'cadastro')}
+            >
+              Entrar
             </Link>
           </>
         )}

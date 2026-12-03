@@ -349,8 +349,12 @@ describe('T8 — Endpoints serverless e sincronia de regras/blueprint', () => {
     expect(app).toContain('/pedido');
     expect(app).toContain('/calculadora');
     expect(app).toContain('/planos');
+    expect(app).toContain('/entrar');
     expect(navbar).toContain('to="/calculadora"');
     expect(navbar).toContain('to="/planos"');
+    expect(navbar).toContain('to="/entrar?modo=login"');
+    expect(navbar).toContain('to="/entrar?modo=cadastro"');
+    expect(landing).toContain('to="/entrar?modo=login"');
     expect(buscar).toContain('Buscar portfólio de ateliês');
     expect(pedido).toContain('Formulário do pedido');
   });
