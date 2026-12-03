@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Navigate, Link } from 'react-router-dom';
+import { Navigate, Link, useSearchParams } from 'react-router-dom';
 import { ExternalLink, MailCheck, RefreshCw } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
 import { useAuth } from '../hooks/useAuth';
@@ -38,7 +38,11 @@ export function AuthPage() {
     sair,
   } = useAuth();
 
-  const [modo, setModo] = useState<ModoAuth>('login');
+  const [searchParams] = useSearchParams();
+  const modoInicial: ModoAuth =
+    searchParams.get('modo') === 'cadastro' ? 'cadastro' : 'login';
+
+  const [modo, setModo] = useState<ModoAuth>(modoInicial);
   const [nome, setNome] = useState('');
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
@@ -54,8 +58,17 @@ export function AuthPage() {
   const hostnameAtual = typeof window !== 'undefined' ? window.location.hostname : '';
 
   useEffect(() => {
-    document.title = 'Entrar — Encomendei';
-  }, []);
+    document.title = modo === 'cadastro' ? 'Criar seu ateliê — Encomendei' : 'Entrar — Encomendei';
+  }, [modo]);
+
+  useEffect(() => {
+    const modoParam = searchParams.get('modo');
+    if (modoParam === 'cadastro') {
+      setModo('cadastro');
+    } else if (modoParam === 'login') {
+      setModo('login');
+    }
+  }, [searchParams]);
 
   useEffect(() => {
     if (!authPronto || !user || emailVerificado) return;

@@ -1,16 +1,20 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
+  addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
   query,
   serverTimestamp,
+  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { CheckCircle2, ImagePlus, Lock, Trash2, X } from 'lucide-react';
+import { CheckCircle2, ImagePlus, Lock, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { FormItemPortfolio, type ItemPortfolioPayload } from '../components/FormItemPortfolio';
 import { Navbar } from '../components/Navbar';
 import { useAuth } from '../hooks/useAuth';
 import { db, OperationType, registrarErroFirestore } from '../lib/firebase';
@@ -88,9 +92,18 @@ const PORTFOLIO_EXEMPLO: ItemPortfolioView[] = [
   },
 ];
 
-export function PaginaPublicaArtesao() {
-  const { slug = '' } = useParams<{ slug: string }>();
-  const { authPronto } = useAuth();
+interface PaginaPublicaArtesaoProps {
+  slugOverride?: string;
+  modoFormulario?: boolean;
+}
+
+export function PaginaPublicaArtesao({
+  slugOverride,
+  modoFormulario = false,
+}: PaginaPublicaArtesaoProps = {}) {
+  const { slug: slugParam = '' } = useParams<{ slug: string }>();
+  const slug = slugOverride ?? slugParam;
+  const { authPronto, user, emailVerificado } = useAuth();
 
   const [carregando, setCarregando] = useState(true);
   const [erroCarga, setErroCarga] = useState<string | null>(null);
@@ -99,6 +112,10 @@ export function PaginaPublicaArtesao() {
   const [portfolio, setPortfolio] = useState<ItemPortfolioView[]>([]);
   const [categoriaFiltro, setCategoriaFiltro] = useState<string>('todas');
   const [itemLightbox, setItemLightbox] = useState<ItemPortfolioView | null>(null);
+  const [modalPortfolioAberto, setModalPortfolioAberto] = useState(false);
+  const [itemPortfolioEditando, setItemPortfolioEditando] = useState<ItemPortfolioView | null>(null);
+  const [salvandoPortfolio, setSalvandoPortfolio] = useState(false);
+  const [erroPortfolioOwner, setErroPortfolioOwner] = useState<string | null>(null);
 
   // Formulário de pedido sem conta
   const [clienteNome, setClienteNome] = useState('');
@@ -119,10 +136,11 @@ export function PaginaPublicaArtesao() {
   const [pedidoCriadoCodigo, setPedidoCriadoCodigo] = useState<string | null>(null);
 
   useEffect(() => {
+    if (modoFormulario) return;
     document.title = perfil
       ? `${perfil.nomeAtelie} — Encomendei`
       : 'Página pública — Encomendei';
-  }, [perfil]);
+  }, [perfil, modoFormulario]);
 
   useEffect(() => {
     if (!authPronto) return;
@@ -538,16 +556,126 @@ export function PaginaPublicaArtesao() {
       ? portfolio
       : portfolio.filter((item) => item.categoria === categoriaFiltro);
 
+  const ehDono = Boolean(
+    !ehExemplo && user && emailVerificado && perfil && perfil.uid === user.uid
+  );
+
+  const abrirNovoItemPortfolio = () => {
+    setItemPortfolioEditando(null);
+    setErroPortfolioOwner(null);
+    setModalPortfolioAberto(true);
+  };
+
+  const abrirEditarItemPortfolio = (item: ItemPortfolioView) => {
+    setItemPortfolioEditando(item);
+    setErroPortfolioOwner(null);
+    setModalPortfolioAberto(true);
+  };
+
+  const handleSalvarItemPortfolioPublico = async (payload: ItemPortfolioPayload) => {
+    if (!perfil || !user || !ehDono) return;
+    setSalvandoPortfolio(true);
+    setErroPortfolioOwner(null);
+    try {
+      if (itemPortfolioEditando) {
+        await updateDoc(
+          doc(db, 'perfisPublicos', perfil.uid, 'portfolio', itemPortfolioEditando.id),
+          {
+            titulo: payload.titulo,
+            categoria: payload.categoria,
+            descricao: payload.descricao,
+            tempoProducaoDias: payload.tempoProducaoDias,
+            precoReferencia: payload.precoReferencia,
+            imagemBase64: payload.imagemBase64,
+            ordem: itemPortfolioEditando.ordem,
+            atualizadoEm: serverTimestamp(),
+          }
+        );
+        setPortfolio((prev) =>
+          prev.map((it) =>
+            it.id === itemPortfolioEditando.id
+              ? {
+                  ...it,
+                  titulo: payload.titulo,
+                  categoria: payload.categoria,
+                  descricao: payload.descricao,
+                  tempoProducaoDias: payload.tempoProducaoDias,
+                  precoReferencia: payload.precoReferencia,
+                  imagemBase64: payload.imagemBase64,
+                }
+              : it
+          )
+        );
+      } else {
+        const novaOrdem = Math.min(500, portfolio.length);
+        const novoDoc = await addDoc(collection(db, 'perfisPublicos', perfil.uid, 'portfolio'), {
+          uid: perfil.uid,
+          titulo: payload.titulo,
+          categoria: payload.categoria,
+          descricao: payload.descricao,
+          tempoProducaoDias: payload.tempoProducaoDias,
+          precoReferencia: payload.precoReferencia,
+          imagemBase64: payload.imagemBase64,
+          ordem: novaOrdem,
+          criadoEm: serverTimestamp(),
+          atualizadoEm: serverTimestamp(),
+        });
+        setPortfolio((prev) =>
+          [
+            ...prev,
+            {
+              id: novoDoc.id,
+              uid: perfil.uid,
+              titulo: payload.titulo,
+              categoria: payload.categoria,
+              descricao: payload.descricao,
+              tempoProducaoDias: payload.tempoProducaoDias,
+              precoReferencia: payload.precoReferencia,
+              imagemBase64: payload.imagemBase64,
+              ordem: novaOrdem,
+            },
+          ].sort((a, b) => a.ordem - b.ordem)
+        );
+      }
+      setModalPortfolioAberto(false);
+      setItemPortfolioEditando(null);
+    } catch (err) {
+      registrarErroFirestore(err, OperationType.WRITE, `perfisPublicos/${perfil.uid}/portfolio`);
+      setErroPortfolioOwner('Não foi possível salvar a peça no portfólio agora.');
+    } finally {
+      setSalvandoPortfolio(false);
+    }
+  };
+
+  const handleExcluirItemPortfolioPublico = async (itemId: string) => {
+    if (!perfil || !user || !ehDono) return;
+    setErroPortfolioOwner(null);
+    try {
+      await deleteDoc(doc(db, 'perfisPublicos', perfil.uid, 'portfolio', itemId));
+      setPortfolio((prev) => prev.filter((it) => it.id !== itemId));
+      if (itemLightbox?.id === itemId) {
+        setItemLightbox(null);
+      }
+    } catch (err) {
+      registrarErroFirestore(
+        err,
+        OperationType.DELETE,
+        `perfisPublicos/${perfil.uid}/portfolio/${itemId}`
+      );
+      setErroPortfolioOwner('Não foi possível remover a peça agora.');
+    }
+  };
+
   const contatoSelecionadoConfig =
     TIPOS_CONTATO_CLIENTE.find((t) => t.id === contatoTipo) || TIPOS_CONTATO_CLIENTE[0];
 
   return (
-    <div className="min-h-screen bg-[#FAF9FC] text-[#2D254E]">
-      <Navbar />
+    <div className={modoFormulario ? 'text-[#2D254E]' : 'min-h-screen bg-[#FAF9FC] text-[#2D254E]'}>
+      {!modoFormulario && <Navbar />}
 
       {carregando ? (
         <main className="max-w-6xl mx-auto px-6 py-16">
-          <div className="h-48 bg-white border border-[#E4DFEC] rounded-2xl animate-pulse" />
+          <div className="h-48 bg-white border border-[#E4DFEC] rounded-2xl" />
         </main>
       ) : erroCarga || !perfil ? (
         <main className="max-w-2xl mx-auto px-6 py-20 text-center space-y-4">
@@ -647,102 +775,194 @@ export function PaginaPublicaArtesao() {
                     : 'bg-[#F4F2F7] border-[#E4DFEC] text-[#728168]'
                 }`}
               >
-                {podeReceberPedidos
-                  ? 'Agenda aberta para novas encomendas'
-                  : MENSAGEM_LIMITE_PUBLICO}
+                {podeReceberPedidos ? (
+                  'Agenda aberta para novas encomendas'
+                ) : (
+                  MENSAGEM_LIMITE_PUBLICO
+                )}
               </div>
-              {podeReceberPedidos && (
-                <a
-                  href="#solicitar-pedido"
-                  className="px-5 py-2.5 rounded-lg text-sm font-semibold text-white transition-colors"
-                  style={{ backgroundColor: perfil.corDestaque || '#2D254E' }}
+              {modoFormulario ? (
+                <Link
+                  to={`/a/${perfil.slug}`}
+                  className="px-4 py-2 rounded-lg border border-[#E4DFEC] bg-white text-xs font-semibold text-[#2D254E] hover:bg-[#F4F2F7] transition-colors whitespace-nowrap"
                 >
-                  Pedir orçamento
-                </a>
+                  Ver portfólio completo do ateliê
+                </Link>
+              ) : (
+                podeReceberPedidos && (
+                  <a
+                    href="#solicitar-pedido"
+                    className="px-5 py-2.5 rounded-lg text-sm font-semibold text-white transition-colors"
+                    style={{ backgroundColor: perfil.corDestaque || '#2D254E' }}
+                  >
+                    Pedir orçamento
+                  </a>
+                )
               )}
             </div>
           </section>
 
           {/* Portfólio */}
-          <section className="space-y-6">
+          {!modoFormulario && (
+            <section className="space-y-6">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <h2 className="font-display text-2xl font-semibold text-[#2D254E]">
                 Portfólio de peças
               </h2>
-              {categoriasDisponiveis.length > 1 && (
-                <div className="flex items-center gap-1 p-1 bg-[#F4F2F7] rounded-lg overflow-x-auto">
-                  <button
-                    type="button"
-                    onClick={() => setCategoriaFiltro('todas')}
-                    className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
-                      categoriaFiltro === 'todas'
-                        ? 'bg-white text-[#2D254E] shadow-xs'
-                        : 'text-[#728168]'
-                    }`}
-                  >
-                    Todas
-                  </button>
-                  {categoriasDisponiveis.map((cat) => (
+              <div className="flex flex-wrap items-center gap-3">
+                {categoriasDisponiveis.length > 1 && (
+                  <div className="flex items-center gap-1 p-1 bg-[#F4F2F7] rounded-lg overflow-x-auto">
                     <button
-                      key={cat}
                       type="button"
-                      onClick={() => setCategoriaFiltro(cat)}
+                      onClick={() => setCategoriaFiltro('todas')}
                       className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
-                        categoriaFiltro === cat
+                        categoriaFiltro === 'todas'
                           ? 'bg-white text-[#2D254E] shadow-xs'
                           : 'text-[#728168]'
                       }`}
                     >
-                      {cat}
+                      Todas
                     </button>
-                  ))}
-                </div>
-              )}
+                    {categoriasDisponiveis.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setCategoriaFiltro(cat)}
+                        className={`px-3 py-1.5 rounded-md text-xs font-medium whitespace-nowrap cursor-pointer ${
+                          categoriaFiltro === cat
+                            ? 'bg-white text-[#2D254E] shadow-xs'
+                            : 'text-[#728168]'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {ehDono && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={abrirNovoItemPortfolio}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#2D254E] text-white text-xs font-semibold hover:bg-[#2D254E]/90 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Adicionar ao portfólio
+                    </button>
+                    <Link
+                      to="/painel?aba=portfolio"
+                      className="px-3.5 py-2 rounded-lg border border-[#E4DFEC] bg-white text-xs font-medium text-[#2D254E] hover:bg-[#F4F2F7] whitespace-nowrap shrink-0"
+                    >
+                      Gerenciar no painel
+                    </Link>
+                  </div>
+                )}
+              </div>
             </div>
 
+            {erroPortfolioOwner && ehDono && !modalPortfolioAberto && (
+              <p className="text-xs bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-lg">
+                {erroPortfolioOwner}
+              </p>
+            )}
+
             {portfolioFiltrado.length === 0 ? (
-              <div className="bg-white border border-[#E4DFEC] rounded-2xl p-10 text-center text-sm text-[#728168]">
-                Este ateliê ainda não publicou fotos no portfólio, mas você pode descrever sua ideia no formulário abaixo.
-              </div>
+              ehDono && categoriaFiltro === 'todas' ? (
+                <div className="bg-white border border-dashed border-[#D065D6] rounded-2xl p-8 sm:p-10 text-center space-y-4">
+                  <div className="space-y-1.5 max-w-lg mx-auto">
+                    <p className="font-display text-lg font-semibold text-[#2D254E]">
+                      Seu portfólio público ainda está vazio
+                    </p>
+                    <p className="text-sm text-[#728168]">
+                      Publique fotos e descrições das suas peças para que quem visitar sua vitrine conheça seu trabalho antes de pedir orçamento.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      onClick={abrirNovoItemPortfolio}
+                      className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#2D254E] text-white text-sm font-semibold hover:bg-[#2D254E]/90 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Adicionar primeira peça ao portfólio
+                    </button>
+                    <Link
+                      to="/painel?aba=portfolio"
+                      className="px-4 py-2.5 rounded-lg border border-[#E4DFEC] bg-[#FAF9FC] text-sm font-medium text-[#2D254E] hover:bg-[#F4F2F7] whitespace-nowrap shrink-0"
+                    >
+                      Abrir portfólio no painel
+                    </Link>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-white border border-[#E4DFEC] rounded-2xl p-10 text-center text-sm text-[#728168]">
+                  Este ateliê ainda não publicou fotos no portfólio, mas você pode descrever sua ideia no formulário abaixo.
+                </div>
+              )
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                 {portfolioFiltrado.map((item) => (
-                  <button
+                  <article
                     key={item.id}
-                    type="button"
-                    onClick={() => setItemLightbox(item)}
-                    className="group bg-white border border-[#E4DFEC] rounded-2xl overflow-hidden text-left hover:border-[#D065D6] transition-colors cursor-pointer"
+                    className="group bg-white border border-[#E4DFEC] rounded-2xl overflow-hidden text-left hover:border-[#D065D6] transition-colors flex flex-col"
                   >
-                    <div className="aspect-4/3 bg-[#F4F2F7] overflow-hidden">
-                      <img
-                        src={item.imagemBase64}
-                        alt={item.titulo}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
-                      />
-                    </div>
-                    <div className="p-5 space-y-1.5">
-                      <div className="flex items-center gap-2 text-xs text-[#728168]">
-                        <span>{item.categoria}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{item.tempoProducaoDias} dias</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono tabular-nums text-[#2D254E] font-medium">
-                          {formatarMoedaBrl(item.precoReferencia)}
-                        </span>
+                    <button
+                      type="button"
+                      onClick={() => setItemLightbox(item)}
+                      className="text-left flex-1 flex flex-col cursor-pointer"
+                    >
+                      <div className="aspect-4/3 w-full bg-[#F4F2F7] overflow-hidden">
+                        <img
+                          src={item.imagemBase64}
+                          alt={item.titulo}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                        />
                       </div>
-                      <h3 className="font-display text-lg font-semibold text-[#2D254E]">
-                        {item.titulo}
-                      </h3>
-                      {item.descricao && (
-                        <p className="text-xs text-[#728168] line-clamp-2">{item.descricao}</p>
-                      )}
-                    </div>
-                  </button>
+                      <div className="p-5 space-y-1.5 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-[#728168]">
+                          <span>{item.categoria}</span>
+                          <span aria-hidden="true">·</span>
+                          <span>{item.tempoProducaoDias} dias</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums text-[#2D254E] font-medium">
+                            {formatarMoedaBrl(item.precoReferencia)}
+                          </span>
+                        </div>
+                        <h3 className="font-display text-lg font-semibold text-[#2D254E]">
+                          {item.titulo}
+                        </h3>
+                        {item.descricao && (
+                          <p className="text-xs text-[#728168] line-clamp-2">{item.descricao}</p>
+                        )}
+                      </div>
+                    </button>
+                    {ehDono && (
+                      <div className="px-5 py-3 border-t border-[#E4DFEC] bg-[#FAF9FC] flex items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => abrirEditarItemPortfolio(item)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#E4DFEC] bg-white text-xs font-medium text-[#2D254E] hover:bg-[#F4F2F7] whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleExcluirItemPortfolioPublico(item.id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-red-200 bg-white text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Remover
+                        </button>
+                      </div>
+                    )}
+                  </article>
                 ))}
               </div>
             )}
-          </section>
+            </section>
+          )}
 
           {/* Formulário público de pedido sem conta */}
           <section id="solicitar-pedido" className="bg-white border border-[#E4DFEC] rounded-2xl p-6 sm:p-8">
@@ -1118,6 +1338,52 @@ export function PaginaPublicaArtesao() {
                 <p className="text-sm text-[#728168]">{itemLightbox.descricao}</p>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal do proprietário para adicionar/editar peça no portfólio */}
+      {modalPortfolioAberto && ehDono && perfil && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={itemPortfolioEditando ? 'Editar peça do portfólio' : 'Adicionar peça ao portfólio'}
+          className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => {
+            if (!salvandoPortfolio) {
+              setModalPortfolioAberto(false);
+              setItemPortfolioEditando(null);
+            }
+          }}
+        >
+          <div
+            className="bg-white border border-[#E4DFEC] rounded-2xl max-w-xl w-full p-6 my-8 relative"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              disabled={salvandoPortfolio}
+              onClick={() => {
+                setModalPortfolioAberto(false);
+                setItemPortfolioEditando(null);
+              }}
+              aria-label="Fechar janela do portfólio"
+              className="absolute top-4 right-4 p-2 rounded-lg text-[#728168] hover:bg-[#F4F2F7] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <FormItemPortfolio
+              itemEmEdicao={itemPortfolioEditando}
+              categoriasSugeridas={perfil.categorias}
+              categoriaPadrao={perfil.categorias?.[0] || perfil.especialidade || 'Sob medida'}
+              salvando={salvandoPortfolio}
+              erroExterno={erroPortfolioOwner}
+              aoCancelarEdicao={() => {
+                setModalPortfolioAberto(false);
+                setItemPortfolioEditando(null);
+              }}
+              aoSalvar={handleSalvarItemPortfolioPublico}
+            />
           </div>
         </div>
       )}

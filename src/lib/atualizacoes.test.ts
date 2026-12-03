@@ -170,7 +170,7 @@ describe('T4, T5, T6 & T7 — Utilitários de negócio, RT-*, Kanban e calculado
   it('calculadora não contém taxas indiretas, taxa de plataforma ou desconto no cálculo', () => {
     const calcCode = lerArquivo('src/components/CalculadoraOrcamento.tsx');
     expect(calcCode).not.toMatch(/percentualIndireto|taxaPlataforma|descontoValor/);
-    expect(calcCode).toContain('Sinal de entrada');
+    expect(calcCode).not.toContain('Sinal de entrada');
     expect(calcCode).toContain('modelosMateriais');
 
     const res = calcularOrcamentoArtesanal({
@@ -289,4 +289,82 @@ describe('T8 — Endpoints serverless e sincronia de regras/blueprint', () => {
     expect(paginaPublica).toContain('resolverDisponibilidadeMensal');
     expect(rules).toContain('existing().mesContagem != currentBahiaMes()');
   });
+
+  it('oferece tela dedicada de portfólio no painel e edição pelo proprietário na página pública', () => {
+    const formPortfolio = lerArquivo('src/components/FormItemPortfolio.tsx');
+    const painel = lerArquivo('src/pages/PainelArtesao.tsx');
+    const paginaPublica = lerArquivo('src/pages/PaginaPublicaArtesao.tsx');
+
+    expect(formPortfolio).toContain('Adicionar peça ao portfólio');
+    expect(formPortfolio).toContain('Editar peça do portfólio');
+    expect(formPortfolio).toContain('comprimirImagemNoNavegador');
+    expect(formPortfolio).toContain('Publicar no portfólio');
+
+    expect(painel).toContain("aba === 'portfolio'");
+    expect(painel).toContain('Portfólio de peças');
+    expect(painel).toContain('Adicionar fotos ao portfólio');
+    expect(painel).toContain('FormItemPortfolio');
+    expect(painel).toContain('useSearchParams');
+
+    expect(paginaPublica).toContain('FormItemPortfolio');
+    expect(paginaPublica).toContain('Adicionar primeira peça ao portfólio');
+    expect(paginaPublica).toContain('/painel?aba=portfolio');
+    expect(paginaPublica).toContain(
+      'Este ateliê ainda não publicou fotos no portfólio, mas você pode descrever sua ideia no formulário abaixo.'
+    );
+  });
+
+  it('separa abas de logado (Portfólio, Quadro Kanban, Painel) e cliente não logado (Buscar portfólio, Formulário do pedido)', () => {
+    const navbar = lerArquivo('src/components/Navbar.tsx');
+    const landing = lerArquivo('src/pages/LandingPage.tsx');
+    const painel = lerArquivo('src/pages/PainelArtesao.tsx');
+    const app = lerArquivo('src/App.tsx');
+    const buscar = lerArquivo('src/pages/BuscarPortfoliosPage.tsx');
+    const pedido = lerArquivo('src/pages/FormularioPedidoPublicoPage.tsx');
+
+    expect(navbar).not.toContain('Página de exemplo');
+    expect(navbar).not.toContain('Acessar ateliê');
+    expect(navbar).toContain('Portfólio');
+    expect(navbar).toContain('Quadro Kanban');
+    expect(navbar).toContain('Painel');
+    expect(navbar).toContain('Página inicial');
+    expect(navbar).toContain('Calculadora');
+    expect(navbar).toContain('Planos');
+    expect(navbar).toContain('Buscar portfólio');
+    expect(navbar).toContain('Criar seu ateliê');
+
+    expect(landing).not.toContain('Página de exemplo');
+    expect(landing).not.toContain('Acessar ateliê');
+    expect(landing).toContain('Navigate to="/painel"');
+    expect(landing).toContain('Buscar portfólio');
+    expect(landing).toContain('Criar seu ateliê');
+
+    expect(painel).toContain('<Navbar />');
+    expect(painel).toContain('Quadro Kanban');
+    expect(painel).toContain("aba === 'painel'");
+    expect(painel).toContain("visaoPedidos === 'kanban'");
+    expect(painel).toContain("visaoPedidos === 'arquivados'");
+
+    expect(app).toContain('/explorar');
+    expect(app).toContain('/pedido');
+    expect(app).toContain('/calculadora');
+    expect(app).toContain('/planos');
+    expect(navbar).toContain('to="/calculadora"');
+    expect(navbar).toContain('to="/planos"');
+    expect(buscar).toContain('Buscar portfólio de ateliês');
+    expect(pedido).toContain('Formulário do pedido');
+  });
+
+  it('remove seção e menções de planos da aba de calculadora', () => {
+    const calcPage = lerArquivo('src/pages/CalculadoraPublicaPage.tsx');
+    const planosPage = lerArquivo('src/pages/PlanosPage.tsx');
+    const calcCode = lerArquivo('src/components/CalculadoraOrcamento.tsx');
+
+    expect(calcPage).not.toMatch(/Planos|PLANOS/);
+    expect(planosPage).toContain('Plano {plano.nome}');
+    expect(calcCode).not.toContain('Plano Premium');
+  });
 });
+
+
+

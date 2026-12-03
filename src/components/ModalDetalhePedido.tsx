@@ -290,7 +290,6 @@ export function ModalDetalhePedido({
           ? Math.max(0, Math.min(1000000, Number(dados.resultado.precoAjustado) || 0))
           : null;
       const precoFinalSeg = Math.max(0, Math.min(1000000, Number(dados.resultado.precoFinal) || 0));
-      const sinalSeg = Math.max(0, Math.min(1000000, Number(dados.sinalEntrada) || 0));
       const dataEntrega = calcularDataEntregaEstimada(prazoSeg);
 
       const batch = writeBatch(db);
@@ -308,7 +307,6 @@ export function ModalDetalhePedido({
         justificativaAjuste: dados.justificativaAjuste.trim().slice(0, 500),
         precoFinal: precoFinalSeg,
         valorTotal: precoFinalSeg,
-        sinalEntrada: sinalSeg,
         lucroLiquidoEstimado: Math.max(
           -100000,
           Math.min(1000000, Number(dados.resultado.lucroLiquidoEstimado) || 0)
@@ -332,7 +330,6 @@ export function ModalDetalhePedido({
         justificativaAjuste: dados.justificativaAjuste.trim().slice(0, 500),
         precoFinal: precoFinalSeg,
         valorTotal: precoFinalSeg,
-        sinalEntrada: sinalSeg,
         validadeDias: validadeSeg,
         observacoes: dados.observacoes.trim().slice(0, 1000),
         criadoEm: serverTimestamp(),
@@ -864,7 +861,6 @@ export function ModalDetalhePedido({
                 itensIniciais={ultimaVersaoOrc?.itensMateriais}
                 precoAjustadoInicial={ultimaVersaoOrc?.precoAjustado ?? null}
                 justificativaInicial={ultimaVersaoOrc?.justificativaAjuste ?? ''}
-                sinalEntradaInicial={ultimaVersaoOrc?.sinalEntrada ?? 0}
                 prazoInicialDias={ultimaVersaoOrc?.prazoEstimadoDias ?? pedido.prazoEstimadoDias ?? 14}
                 observacoesIniciais={ultimaVersaoOrc?.observacoes ?? ''}
                 bloqueado={!podeAlterarPreco}

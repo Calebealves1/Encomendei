@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
-import { Link } from 'react-router-dom';
-import { ArrowRight, Check } from 'lucide-react';
+import { Link, Navigate } from 'react-router-dom';
+import { ArrowRight } from 'lucide-react';
 import { Navbar } from '../components/Navbar';
-import { CalculadoraOrcamento } from '../components/CalculadoraOrcamento';
-import { MAX_IMAGENS_POR_PEDIDO, PLANOS, formatarMoedaBrl } from '../lib/regras';
+import { useAuth } from '../hooks/useAuth';
+import { MAX_IMAGENS_POR_PEDIDO, formatarMoedaBrl } from '../lib/regras';
 import heroAtelierImg from '../assets/images/atelier_hero_ceramics_1795566421068.jpg';
 import vasePortfolioImg from '../assets/images/portfolio_ceramic_vase_1795566420798.jpg';
 import leatherPortfolioImg from '../assets/images/portfolio_leather_bag_1795566421523.jpg';
@@ -34,9 +34,24 @@ const VITRINE_EXEMPLO = [
 ];
 
 export function LandingPage() {
+  const { user, emailVerificado, authPronto } = useAuth();
+  const estaLogado = Boolean(authPronto && user && emailVerificado);
+
   useEffect(() => {
     document.title = 'Encomendei — Encomendas e Orçamentos Sob Medida';
   }, []);
+
+  if (!authPronto) {
+    return (
+      <div className="min-h-screen bg-[#FAF9FC] flex items-center justify-center">
+        <div className="text-sm text-[#728168]">Carregando...</div>
+      </div>
+    );
+  }
+
+  if (estaLogado) {
+    return <Navigate to="/painel" replace />;
+  }
 
   return (
     <div className="min-h-screen bg-[#FAF9FC] text-[#2D254E]">
@@ -59,17 +74,17 @@ export function LandingPage() {
             </p>
             <div className="flex flex-wrap items-center gap-4">
               <Link
-                to="/entrar"
+                to="/entrar?modo=cadastro"
                 className="inline-flex items-center gap-2 px-6 py-3.5 rounded-lg bg-[#2D254E] text-white text-sm font-semibold hover:bg-[#2D254E]/90 transition-colors"
               >
-                Criar página pública
+                Criar seu ateliê
                 <ArrowRight className="w-4 h-4" />
               </Link>
               <Link
-                to="/a/exemplo-atelie"
+                to="/explorar"
                 className="px-5 py-3.5 rounded-lg border border-[#E4DFEC] bg-white text-sm font-medium text-[#2D254E] hover:bg-[#F4F2F7] transition-colors"
               >
-                Ver página de exemplo
+                Buscar portfólio
               </Link>
             </div>
           </div>
@@ -141,16 +156,16 @@ export function LandingPage() {
         <div className="max-w-7xl mx-auto px-6">
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-10">
             <div>
-              <p className="text-sm font-medium text-[#728168] mb-2">Minha página</p>
+              <p className="text-sm font-medium text-[#728168] mb-2">Vitrine pública</p>
               <h2 className="font-display text-3xl font-semibold text-[#2D254E] text-balance">
                 Mostre peças autorais com prazo e referência de valor
               </h2>
             </div>
             <Link
-              to="/a/exemplo-atelie"
+              to="/explorar"
               className="text-sm font-semibold text-[#2D254E] hover:text-[#D065D6] transition-colors whitespace-nowrap"
             >
-              Explorar página pública completa →
+              Buscar portfólios publicados →
             </Link>
           </div>
 
@@ -188,101 +203,25 @@ export function LandingPage() {
         </div>
       </section>
 
-      {/* Calculadora interativa */}
-      <section id="calculadora" className="border-t border-[#E4DFEC] py-16 lg:py-20">
-        <div className="max-w-7xl mx-auto px-6">
-          <div className="max-w-2xl mb-10">
-            <p className="text-sm font-medium text-[#728168] mb-2">Calculadora de precificação</p>
-            <h2 className="font-display text-3xl font-semibold text-[#2D254E] text-balance mb-3">
-              Teste o cálculo de mão de obra, materiais e margem
-            </h2>
-            <p className="text-sm text-[#728168] leading-relaxed">
-              Simule horas trabalhadas, materiais, margem e eventual ajuste manual em tempo real.
-            </p>
-          </div>
-          <CalculadoraOrcamento />
-        </div>
-      </section>
-
-      {/* Planos */}
-      <section id="planos" className="border-t border-[#E4DFEC] bg-white py-16 lg:py-20">
-        <div className="max-w-7xl mx-auto px-6">
-          <div className="max-w-2xl mb-10">
-            <p className="text-sm font-medium text-[#728168] mb-2">Assinatura simples, zero comissão</p>
-            <h2 className="font-display text-3xl font-semibold text-[#2D254E] text-balance">
-              Limites transparentes para cada ritmo de produção
-            </h2>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-4xl">
-            {Object.values(PLANOS).map((plano) => {
-              const destaque = plano.id === 'premium';
-              return (
-                <div
-                  key={plano.id}
-                  className={`rounded-2xl p-7 flex flex-col justify-between border ${
-                    destaque
-                      ? 'bg-[#2D254E] text-white border-[#2D254E]'
-                      : 'bg-[#FAF9FC] text-[#2D254E] border-[#E4DFEC]'
-                  }`}
-                >
-                  <div>
-                    <p className={`text-xs font-medium mb-1 ${destaque ? 'text-[#94D665]' : 'text-[#728168]'}`}>
-                      {plano.limitePedidosMes === null
-                        ? 'Volume ilimitado'
-                        : `Até ${plano.limitePedidosMes} pedidos/mês`}
-                    </p>
-                    <h3 className="font-display text-2xl font-semibold mb-1">Plano {plano.nome}</h3>
-                    <p className={`text-sm mb-5 ${destaque ? 'text-white/75' : 'text-[#728168]'}`}>
-                      {plano.subtitulo}
-                    </p>
-                    <p className="font-display text-3xl font-semibold font-mono tabular-nums mb-6">
-                      {plano.precoMensal === 0 ? 'Gratuito' : `${formatarMoedaBrl(plano.precoMensal)}/mês`}
-                    </p>
-                    <ul className="space-y-2.5 text-sm mb-8">
-                      {plano.recursos.map((rec) => (
-                        <li key={rec} className="flex items-start gap-2.5">
-                          <Check
-                            className={`w-4 h-4 mt-0.5 shrink-0 ${
-                              destaque ? 'text-[#94D665]' : 'text-[#728168]'
-                            }`}
-                          />
-                          <span>{rec}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <Link
-                    to="/entrar"
-                    className={`block text-center py-2.5 px-4 rounded-lg text-sm font-semibold transition-colors ${
-                      destaque
-                        ? 'bg-[#94D665] text-[#2D254E] hover:bg-[#94D665]/90'
-                        : 'bg-[#2D254E] text-white hover:bg-[#2D254E]/90'
-                    }`}
-                  >
-                    Começar no Plano {plano.nome}
-                  </Link>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </section>
-
       {/* Rodapé limpo */}
       <footer className="border-t border-[#E4DFEC] bg-[#FAF9FC] py-10">
         <div className="max-w-7xl mx-auto px-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-xs text-[#728168]">
           <p>Encomendei · Gestão de encomendas sob medida com privacidade e retenção LGPD de 12 meses.</p>
-          <div className="flex items-center gap-6">
+          <div className="flex flex-wrap items-center gap-6">
             <Link to="/privacidade" className="hover:text-[#2D254E] transition-colors">
               Privacidade &amp; LGPD
             </Link>
-            <Link to="/a/exemplo-atelie" className="hover:text-[#2D254E] transition-colors">
-              Página de exemplo
+            <Link to="/calculadora" className="hover:text-[#2D254E] transition-colors">
+              Calculadora
             </Link>
-            <Link to="/entrar" className="hover:text-[#2D254E] transition-colors">
-              Entrar no painel
+            <Link to="/planos" className="hover:text-[#2D254E] transition-colors">
+              Planos
+            </Link>
+            <Link to="/explorar" className="hover:text-[#2D254E] transition-colors">
+              Buscar portfólio
+            </Link>
+            <Link to="/entrar?modo=cadastro" className="hover:text-[#2D254E] transition-colors">
+              Criar seu ateliê
             </Link>
           </div>
         </div>

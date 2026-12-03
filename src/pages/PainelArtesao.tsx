@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Link, Navigate } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { deleteUser } from 'firebase/auth';
 import {
   addDoc,
@@ -28,9 +28,11 @@ import {
   ExternalLink,
   FolderKanban,
   ImagePlus,
+  Images,
   LayoutGrid,
   Lock,
   LogOut,
+  Pencil,
   Search,
   Settings,
   ShieldAlert,
@@ -72,10 +74,45 @@ import {
 } from '../lib/regras';
 import type { ItemPortfolioDoc, ModeloMaterialDoc, PedidoDoc, UsoMensalDoc } from '../lib/tipos';
 import { CalculadoraOrcamento } from '../components/CalculadoraOrcamento';
+import { FormItemPortfolio, type ItemPortfolioPayload } from '../components/FormItemPortfolio';
 import { GuiaTutoriaisCurtos } from '../components/GuiaTutoriaisCurtos';
 import { ModalDetalhePedido } from '../components/ModalDetalhePedido';
+import { Navbar } from '../components/Navbar';
 
-type AbaPainel = 'pedidos' | 'arquivados' | 'minhaPagina' | 'calculadora' | 'relatorios' | 'configuracoes';
+type AbaPrincipal = 'portfolio' | 'pedidos' | 'painel';
+type SubAbaPainel = 'minhaPagina' | 'calculadora' | 'relatorios' | 'configuracoes';
+type VisaoPedidos = 'kanban' | 'arquivados';
+
+const SUB_ABAS_PAINEL: readonly SubAbaPainel[] = [
+  'minhaPagina',
+  'calculadora',
+  'relatorios',
+  'configuracoes',
+];
+
+function resolverEstadoAbasPorParam(
+  paramAba: string | null,
+  paramSecao: string | null
+): { aba: AbaPrincipal; visao: VisaoPedidos; secao: SubAbaPainel } {
+  const secaoValida =
+    paramSecao && (SUB_ABAS_PAINEL as readonly string[]).includes(paramSecao)
+      ? (paramSecao as SubAbaPainel)
+      : 'minhaPagina';
+
+  if (paramAba === 'portfolio') {
+    return { aba: 'portfolio', visao: 'kanban', secao: secaoValida };
+  }
+  if (paramAba === 'arquivados') {
+    return { aba: 'pedidos', visao: 'arquivados', secao: secaoValida };
+  }
+  if (paramAba === 'painel') {
+    return { aba: 'painel', visao: 'kanban', secao: secaoValida };
+  }
+  if (paramAba && (SUB_ABAS_PAINEL as readonly string[]).includes(paramAba)) {
+    return { aba: 'painel', visao: 'kanban', secao: paramAba as SubAbaPainel };
+  }
+  return { aba: 'pedidos', visao: 'kanban', secao: secaoValida };
+}
 
 const CORES_PALETA: { hex: CorDestaque; nome: string }[] = [
   { hex: '#2D254E', nome: 'Ameixa Profunda' },
@@ -86,8 +123,15 @@ const CORES_PALETA: { hex: CorDestaque; nome: string }[] = [
 
 export function PainelArtesao() {
   const { user, emailVerificado, authPronto, carregandoDados, artesao, perfilPublico, sair } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [aba, setAba] = useState<AbaPainel>('pedidos');
+  const estadoInicial = resolverEstadoAbasPorParam(
+    searchParams.get('aba'),
+    searchParams.get('secao')
+  );
+  const [aba, setAba] = useState<AbaPrincipal>(estadoInicial.aba);
+  const [visaoPedidos, setVisaoPedidos] = useState<VisaoPedidos>(estadoInicial.visao);
+  const [subAbaPainel, setSubAbaPainel] = useState<SubAbaPainel>(estadoInicial.secao);
   const [pedidos, setPedidos] = useState<PedidoDoc[]>([]);
   const [portfolio, setPortfolio] = useState<ItemPortfolioDoc[]>([]);
   const [historicoUso, setHistoricoUso] = useState<UsoMensalDoc[]>([]);
@@ -135,14 +179,11 @@ export function PainelArtesao() {
   const [pubSalvando, setPubSalvando] = useState(false);
   const [pubMensagem, setPubMensagem] = useState<string | null>(null);
 
-  // Novo item de portfólio
-  const [novoTitulo, setNovoTitulo] = useState('');
-  const [novaCategoria, setNovaCategoria] = useState('');
-  const [novaDescricao, setNovaDescricao] = useState('');
-  const [novoPrazo, setNovoPrazo] = useState(14);
-  const [novoPreco, setNovoPreco] = useState(250);
-  const [novaImagemBase64, setNovaImagemBase64] = useState('');
+  // Gerenciamento de itens do portfólio
+  const [itemPortfolioEditando, setItemPortfolioEditando] = useState<ItemPortfolioDoc | null>(null);
   const [salvandoItem, setSalvandoItem] = useState(false);
+  const [portfolioMensagem, setPortfolioMensagem] = useState<string | null>(null);
+  const [portfolioErro, setPortfolioErro] = useState<string | null>(null);
 
   // Configurações privadas & LGPD
   const [cfgTelefone, setCfgTelefone] = useState('');
@@ -158,6 +199,50 @@ export function PainelArtesao() {
   useEffect(() => {
     document.title = 'Encomendei — Painel do Artesão';
   }, []);
+
+  useEffect(() => {
+    const proximo = resolverEstadoAbasPorParam(
+      searchParams.get('aba'),
+      searchParams.get('secao')
+    );
+    setAba(proximo.aba);
+    if (searchParams.get('aba') === 'arquivados') {
+      setVisaoPedidos('arquivados');
+    } else if (searchParams.get('aba') === 'pedidos') {
+      setVisaoPedidos('kanban');
+    }
+    if (
+      searchParams.get('secao') ||
+      (searchParams.get('aba') &&
+        (SUB_ABAS_PAINEL as readonly string[]).includes(searchParams.get('aba') || ''))
+    ) {
+      setSubAbaPainel(proximo.secao);
+    }
+  }, [searchParams]);
+
+  const selecionarAba = (
+    novaAba: AbaPrincipal,
+    opcoes?: { visao?: VisaoPedidos; secao?: SubAbaPainel }
+  ) => {
+    setAba(novaAba);
+    if (novaAba === 'portfolio') {
+      setSearchParams({ aba: 'portfolio' }, { replace: true });
+      return;
+    }
+    if (novaAba === 'painel') {
+      const secaoAlvo = opcoes?.secao ?? subAbaPainel;
+      setSubAbaPainel(secaoAlvo);
+      setSearchParams({ aba: 'painel', secao: secaoAlvo }, { replace: true });
+      return;
+    }
+    const visaoAlvo = opcoes?.visao ?? visaoPedidos;
+    setVisaoPedidos(visaoAlvo);
+    if (visaoAlvo === 'arquivados') {
+      setSearchParams({ aba: 'arquivados' }, { replace: true });
+    } else {
+      setSearchParams({ aba: 'pedidos' }, { replace: true });
+    }
+  };
 
   useEffect(() => {
     if (!user?.uid) return;
@@ -562,8 +647,10 @@ export function PainelArtesao() {
 
   if (!artesao || !perfilPublico) {
     return (
-      <div className="min-h-screen bg-[#FAF9FC] flex items-center justify-center p-6">
-        <div className="max-w-2xl w-full space-y-4">
+      <div className="min-h-screen bg-[#FAF9FC] flex flex-col">
+        <Navbar />
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="max-w-2xl w-full space-y-4">
           {tutorialOnboardingAberto && (
             <GuiaTutoriaisCurtos
               onRecolher={() => setTutorialOnboardingAberto(false)}
@@ -688,6 +775,7 @@ export function PainelArtesao() {
               {onbSalvando ? 'Criando espaço...' : 'Criar página pública e entrar no painel'}
             </button>
           </form>
+          </div>
           </div>
         </div>
       </div>
@@ -866,7 +954,7 @@ export function PainelArtesao() {
 
       await batch.commit();
       setPedidoSelecionadoId(novoPedidoRef.id);
-      setAba('pedidos');
+      selecionarAba('pedidos', { visao: 'kanban' });
       setAvisoKanban({
         tipo: 'info',
         texto: `Novo pedido ${novoCodigo} criado em "Novo" a partir de ${origem.codigo}.`,
@@ -1007,56 +1095,46 @@ export function PainelArtesao() {
     }
   };
 
-  const handleImagemPortfolio = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    try {
-      const comp = await comprimirImagemNoNavegador(file, 1280, 0.7);
-      setNovaImagemBase64(comp.dataBase64);
-    } catch (err) {
-      setPubMensagem(err instanceof Error ? err.message : 'Erro ao comprimir imagem.');
-    }
-  };
-
-  const handleAdicionarItemPortfolio = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!novaImagemBase64) {
-      setPubMensagem('Selecione uma imagem para o item do portfólio.');
-      return;
-    }
-    const tituloLimpo = novoTitulo.trim().slice(0, 80);
-    const catLimpa = (novaCategoria.trim() || pubEspecialidade || 'Autoral').slice(0, 40);
-    if (tituloLimpo.length < 2 || catLimpa.length < 2) {
-      setPubMensagem('Título e categoria da peça precisam ter pelo menos 2 caracteres.');
-      return;
-    }
+  const handleSalvarItemPortfolio = async (payload: ItemPortfolioPayload) => {
     setSalvandoItem(true);
-    setPubMensagem(null);
+    setPortfolioMensagem(null);
+    setPortfolioErro(null);
     const pathPort = `perfisPublicos/${user.uid}/portfolio`;
     try {
-      const novoDocRef = doc(collection(db, 'perfisPublicos', user.uid, 'portfolio'));
-      const batch = writeBatch(db);
-      batch.set(novoDocRef, {
-        uid: user.uid,
-        titulo: tituloLimpo,
-        categoria: catLimpa,
-        descricao: novaDescricao.trim().slice(0, 400),
-        tempoProducaoDias: Math.max(1, Math.min(365, Math.round(Number(novoPrazo) || 14))),
-        precoReferencia: Math.max(0, Math.min(1000000, Number(novoPreco) || 0)),
-        imagemBase64: novaImagemBase64,
-        ordem: Math.min(500, portfolio.length),
-        criadoEm: serverTimestamp(),
-        atualizadoEm: serverTimestamp(),
-      });
-      await batch.commit();
-      setNovoTitulo('');
-      setNovaCategoria('');
-      setNovaDescricao('');
-      setNovaImagemBase64('');
-      setPubMensagem('Peça adicionada ao portfólio público.');
+      if (itemPortfolioEditando) {
+        await updateDoc(doc(db, 'perfisPublicos', user.uid, 'portfolio', itemPortfolioEditando.id), {
+          titulo: payload.titulo,
+          categoria: payload.categoria,
+          descricao: payload.descricao,
+          tempoProducaoDias: payload.tempoProducaoDias,
+          precoReferencia: payload.precoReferencia,
+          imagemBase64: payload.imagemBase64,
+          ordem: itemPortfolioEditando.ordem ?? 0,
+          atualizadoEm: serverTimestamp(),
+        });
+        setItemPortfolioEditando(null);
+        setPortfolioMensagem('Peça atualizada no portfólio público.');
+      } else {
+        const novoDocRef = doc(collection(db, 'perfisPublicos', user.uid, 'portfolio'));
+        const batch = writeBatch(db);
+        batch.set(novoDocRef, {
+          uid: user.uid,
+          titulo: payload.titulo,
+          categoria: payload.categoria,
+          descricao: payload.descricao,
+          tempoProducaoDias: payload.tempoProducaoDias,
+          precoReferencia: payload.precoReferencia,
+          imagemBase64: payload.imagemBase64,
+          ordem: Math.min(500, portfolio.length),
+          criadoEm: serverTimestamp(),
+          atualizadoEm: serverTimestamp(),
+        });
+        await batch.commit();
+        setPortfolioMensagem('Peça adicionada ao portfólio público.');
+      }
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, pathPort);
+      registrarErroFirestore(err, OperationType.WRITE, pathPort);
+      setPortfolioErro('Não foi possível salvar a peça no portfólio agora.');
     } finally {
       setSalvandoItem(false);
     }
@@ -1064,10 +1142,17 @@ export function PainelArtesao() {
 
   const handleRemoverItemPortfolio = async (itemId: string) => {
     const pathItem = `perfisPublicos/${user.uid}/portfolio/${itemId}`;
+    setPortfolioMensagem(null);
+    setPortfolioErro(null);
     try {
       await deleteDoc(doc(db, 'perfisPublicos', user.uid, 'portfolio', itemId));
+      if (itemPortfolioEditando?.id === itemId) {
+        setItemPortfolioEditando(null);
+      }
+      setPortfolioMensagem('Peça removida do portfólio.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, pathItem);
+      registrarErroFirestore(err, OperationType.DELETE, pathItem);
+      setPortfolioErro('Não foi possível remover a peça do portfólio.');
     }
   };
 
@@ -1240,16 +1325,18 @@ export function PainelArtesao() {
     filtroStatus === 'todos' ? STATUS_KANBAN_PRINCIPAIS : [filtroStatus];
 
   return (
-    <div className="min-h-screen bg-[#FAF9FC] text-[#2D254E] flex flex-col lg:flex-row">
-      {/* Sidebar fixa no desktop */}
-      <aside className="lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-[#E4DFEC] flex flex-col justify-between shrink-0">
-        <div className="p-5 space-y-6">
-          <div>
-            <Link to="/" className="font-display text-xl font-semibold text-[#2D254E]">
-              Encomendei
-            </Link>
-            <p className="text-xs text-[#728168] mt-1 truncate">{artesao.nomeAtelie}</p>
-          </div>
+    <div className="min-h-screen bg-[#FAF9FC] text-[#2D254E] flex flex-col">
+      <Navbar />
+      <div className="flex-1 flex flex-col lg:flex-row">
+        {/* Sidebar fixa no desktop */}
+        <aside className="lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-[#E4DFEC] flex flex-col justify-between shrink-0">
+          <div className="p-5 space-y-6">
+            <div>
+              <p className="font-display text-lg font-semibold text-[#2D254E] truncate">
+                {artesao.nomeAtelie}
+              </p>
+              <p className="text-xs text-[#728168] mt-0.5">Espaço do ateliê</p>
+            </div>
 
           {/* Contador do plano (RN01 / RN06) */}
           <div className="bg-[#FAF9FC] border border-[#E4DFEC] rounded-xl p-3.5 space-y-2.5">
@@ -1287,7 +1374,19 @@ export function PainelArtesao() {
           <nav className="space-y-1">
             <button
               type="button"
-              onClick={() => setAba('pedidos')}
+              onClick={() => selecionarAba('portfolio')}
+              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
+                aba === 'portfolio'
+                  ? 'bg-[#2D254E] text-white'
+                  : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
+              }`}
+            >
+              <Images className="w-4 h-4 shrink-0" />
+              Portfólio ({portfolio.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => selecionarAba('pedidos', { visao: 'kanban' })}
               className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
                 aba === 'pedidos'
                   ? 'bg-[#2D254E] text-white'
@@ -1295,67 +1394,19 @@ export function PainelArtesao() {
               }`}
             >
               <FolderKanban className="w-4 h-4 shrink-0" />
-              Kanban ({pedidosAtivosCount})
+              Quadro Kanban ({pedidosAtivosCount})
             </button>
             <button
               type="button"
-              onClick={() => setAba('arquivados')}
+              onClick={() => selecionarAba('painel')}
               className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                aba === 'arquivados'
-                  ? 'bg-[#2D254E] text-white'
-                  : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
-              }`}
-            >
-              <Archive className="w-4 h-4 shrink-0" />
-              Arquivados ({arquivadosCount})
-            </button>
-            <button
-              type="button"
-              onClick={() => setAba('minhaPagina')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                aba === 'minhaPagina'
+                aba === 'painel'
                   ? 'bg-[#2D254E] text-white'
                   : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
               }`}
             >
               <LayoutGrid className="w-4 h-4 shrink-0" />
-              Minha página
-            </button>
-            <button
-              type="button"
-              onClick={() => setAba('calculadora')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                aba === 'calculadora'
-                  ? 'bg-[#2D254E] text-white'
-                  : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
-              }`}
-            >
-              <Calculator className="w-4 h-4 shrink-0" />
-              Calculadora
-            </button>
-            <button
-              type="button"
-              onClick={() => setAba('relatorios')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                aba === 'relatorios'
-                  ? 'bg-[#2D254E] text-white'
-                  : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
-              }`}
-            >
-              <BarChart3 className="w-4 h-4 shrink-0" />
-              Relatórios
-            </button>
-            <button
-              type="button"
-              onClick={() => setAba('configuracoes')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                aba === 'configuracoes'
-                  ? 'bg-[#2D254E] text-white'
-                  : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
-              }`}
-            >
-              <Settings className="w-4 h-4 shrink-0" />
-              Ajustes e LGPD
+              Painel
             </button>
           </nav>
         </div>
@@ -1386,12 +1437,12 @@ export function PainelArtesao() {
             <span>Encomendei</span>
             <span className="mx-2" aria-hidden="true">/</span>
             <span className="font-medium text-[#2D254E]">
-              {aba === 'pedidos' && 'Painel de pedidos (Kanban)'}
-              {aba === 'arquivados' && 'Arquivados (Recusados e Cancelados)'}
-              {aba === 'minhaPagina' && 'Minha página e portfólio'}
-              {aba === 'calculadora' && 'Calculadora de precificação'}
-              {aba === 'relatorios' && 'Relatórios do ateliê'}
-              {aba === 'configuracoes' && 'Configurações e LGPD'}
+              {aba === 'portfolio' && 'Portfólio de peças'}
+              {aba === 'pedidos' &&
+                (visaoPedidos === 'arquivados'
+                  ? 'Quadro Kanban · Arquivados'
+                  : 'Quadro Kanban (Pedidos)')}
+              {aba === 'painel' && 'Painel do ateliê'}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -1476,6 +1527,38 @@ export function PainelArtesao() {
 
           {aba === 'pedidos' && (
             <>
+              {/* Seletor entre pedidos ativos (Kanban) e arquivados dentro do Quadro Kanban */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="inline-flex items-center gap-1 p-1 bg-[#F4F2F7] border border-[#E4DFEC] rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => selecionarAba('pedidos', { visao: 'kanban' })}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      visaoPedidos === 'kanban'
+                        ? 'bg-white text-[#2D254E] shadow-xs'
+                        : 'text-[#728168] hover:text-[#2D254E]'
+                    }`}
+                  >
+                    <FolderKanban className="w-3.5 h-3.5" />
+                    Pedidos ativos ({pedidosAtivosCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => selecionarAba('pedidos', { visao: 'arquivados' })}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      visaoPedidos === 'arquivados'
+                        ? 'bg-white text-[#2D254E] shadow-xs'
+                        : 'text-[#728168] hover:text-[#2D254E]'
+                    }`}
+                  >
+                    <Archive className="w-3.5 h-3.5" />
+                    Arquivados ({arquivadosCount})
+                  </button>
+                </div>
+              </div>
+
+              {visaoPedidos === 'kanban' && (
+                <>
               {/* Banner discreto de novos pedidos aguardando triagem */}
               {pedidosNovosRecentes.length > 0 && (
                 <div
@@ -1570,12 +1653,22 @@ export function PainelArtesao() {
                     <span className="font-mono text-[#2D254E]">{urlPublicaRelativa}</span> com
                     clientes para receber pedidos com fotos e aceite LGPD diretamente aqui.
                   </p>
-                  <Link
-                    to={urlPublicaRelativa}
-                    className="inline-block px-4 py-2 rounded-lg bg-[#2D254E] text-white text-xs font-semibold"
-                  >
-                    Abrir minha página pública
-                  </Link>
+                  <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => selecionarAba('portfolio')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2D254E] text-white text-xs font-semibold hover:bg-[#2D254E]/90 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      Adicionar fotos ao portfólio
+                    </button>
+                    <Link
+                      to={urlPublicaRelativa}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#E4DFEC] text-[#2D254E] text-xs font-semibold hover:bg-[#F4F2F7] transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Abrir minha página pública
+                    </Link>
+                  </div>
                 </div>
               ) : (
                 <div className="flex gap-4 overflow-x-auto pb-4 items-start">
@@ -1721,11 +1814,11 @@ export function PainelArtesao() {
                   })}
                 </div>
               )}
-            </>
-          )}
+                </>
+              )}
 
-          {aba === 'arquivados' && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+              {visaoPedidos === 'arquivados' && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               {/* Recusados */}
               <section className="bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4">
                 <div>
@@ -1861,11 +1954,225 @@ export function PainelArtesao() {
                   </div>
                 )}
               </section>
+                </div>
+              )}
+            </>
+          )}
+
+          {aba === 'portfolio' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="font-display text-2xl font-semibold text-[#2D254E]">
+                    Portfólio de peças
+                  </h2>
+                  <p className="text-sm text-[#728168]">
+                    Adicione fotos, descrições e referências de prazo e preço para exibir na sua página pública{' '}
+                    <span className="font-mono text-[#2D254E]">{urlPublicaRelativa}</span>.
+                  </p>
+                </div>
+                <Link
+                  to={urlPublicaRelativa}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#E4DFEC] bg-white text-xs font-semibold text-[#2D254E] hover:bg-[#F4F2F7] transition-colors whitespace-nowrap shrink-0"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Ver página pública
+                </Link>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <div className="lg:col-span-5 bg-white border border-[#E4DFEC] rounded-2xl p-6">
+                  <FormItemPortfolio
+                    itemEmEdicao={itemPortfolioEditando}
+                    categoriasSugeridas={perfilPublico.categorias || []}
+                    categoriaPadrao={pubEspecialidade || perfilPublico.especialidade || 'Autoral'}
+                    salvando={salvandoItem}
+                    mensagemSucesso={portfolioMensagem}
+                    erroExterno={portfolioErro}
+                    aoCancelarEdicao={() => setItemPortfolioEditando(null)}
+                    aoSalvar={handleSalvarItemPortfolio}
+                  />
+                </div>
+
+                <div className="lg:col-span-7 bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-3">
+                    <h3 className="font-display text-lg font-semibold text-[#2D254E]">
+                      Peças publicadas ({portfolio.length})
+                    </h3>
+                    <span className="text-xs text-[#728168]">
+                      Visível para todos os clientes
+                    </span>
+                  </div>
+
+                  {portfolio.length === 0 ? (
+                    <div className="bg-[#FAF9FC] border border-[#E4DFEC] rounded-xl p-8 text-center space-y-2">
+                      <p className="text-sm font-semibold text-[#2D254E]">
+                        Nenhuma foto publicada no portfólio ainda
+                      </p>
+                      <p className="text-xs text-[#728168] max-w-md mx-auto">
+                        Use o formulário ao lado para subir fotos das suas peças com título e descrição. Elas aparecem imediatamente na sua vitrine pública.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {portfolio.map((item) => (
+                        <article
+                          key={item.id}
+                          className="border border-[#E4DFEC] bg-[#FAF9FC] rounded-xl overflow-hidden flex flex-col justify-between"
+                        >
+                          <div>
+                            <div className="aspect-4/3 bg-[#F4F2F7] overflow-hidden">
+                              <img
+                                src={item.imagemBase64}
+                                alt={item.titulo}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-cover"
+                              />
+                            </div>
+                            <div className="p-4 space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#728168]">
+                                <span>{item.categoria}</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono tabular-nums">{item.tempoProducaoDias}d</span>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-mono tabular-nums text-[#2D254E] font-medium">
+                                  {formatarMoedaBrl(item.precoReferencia)}
+                                </span>
+                              </div>
+                              <h4 className="text-sm font-semibold text-[#2D254E]">
+                                {item.titulo}
+                              </h4>
+                              {item.descricao && (
+                                <p className="text-xs text-[#728168] line-clamp-2">
+                                  {item.descricao}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="px-4 py-2.5 bg-white border-t border-[#E4DFEC] flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPortfolioMensagem(null);
+                                setPortfolioErro(null);
+                                setItemPortfolioEditando(item);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E4DFEC] text-xs font-medium text-[#2D254E] hover:bg-[#F4F2F7] whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Editar
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoverItemPortfolio(item.id)}
+                              aria-label={`Remover ${item.titulo}`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E4DFEC] text-xs font-medium text-[#728168] hover:text-red-600 whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              Remover
+                            </button>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
-          {aba === 'minhaPagina' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {aba === 'painel' && (
+            <div className="space-y-6">
+              {/* Visão geral consolidada do ateliê (fora dos pedidos) */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="bg-white border border-[#E4DFEC] rounded-2xl p-5 space-y-1">
+                  <p className="text-xs text-[#728168]">Plano e capacidade do mês</p>
+                  <p className="font-display text-lg font-semibold text-[#2D254E]">
+                    Plano {planoInfo.nome}
+                  </p>
+                  <p className="text-xs font-mono tabular-nums text-[#728168]">
+                    {textoContadorTopo}
+                  </p>
+                </div>
+                <div className="bg-white border border-[#E4DFEC] rounded-2xl p-5 space-y-1">
+                  <p className="text-xs text-[#728168]">Vitrine e portfólio</p>
+                  <p className="font-display text-lg font-semibold text-[#2D254E]">
+                    <span className="font-mono tabular-nums">{portfolio.length}</span> peça(s) publicada(s)
+                  </p>
+                  <Link
+                    to={urlPublicaRelativa}
+                    className="inline-flex items-center gap-1 text-xs font-mono text-[#2D254E] hover:underline"
+                  >
+                    {urlPublicaRelativa}
+                    <ExternalLink className="w-3 h-3" />
+                  </Link>
+                </div>
+                <div className="bg-white border border-[#E4DFEC] rounded-2xl p-5 space-y-1">
+                  <p className="text-xs text-[#728168]">Parâmetros de precificação</p>
+                  <p className="font-display text-lg font-semibold font-mono tabular-nums text-[#2D254E]">
+                    {formatarMoedaBrl(artesao.valorHoraPadrao ?? 20)}/h
+                  </p>
+                  <p className="text-xs text-[#728168] font-mono tabular-nums">
+                    Margem padrão de {artesao.margemPadrao ?? 25}%
+                  </p>
+                </div>
+              </div>
+
+              {/* Sub-navegação do Painel */}
+              <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-white border border-[#E4DFEC] rounded-xl w-fit max-w-full overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => selecionarAba('painel', { secao: 'minhaPagina' })}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    subAbaPainel === 'minhaPagina'
+                      ? 'bg-[#2D254E] text-white'
+                      : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
+                  }`}
+                >
+                  <LayoutGrid className="w-3.5 h-3.5" />
+                  Minha página
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selecionarAba('painel', { secao: 'calculadora' })}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    subAbaPainel === 'calculadora'
+                      ? 'bg-[#2D254E] text-white'
+                      : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
+                  }`}
+                >
+                  <Calculator className="w-3.5 h-3.5" />
+                  Calculadora
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selecionarAba('painel', { secao: 'relatorios' })}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    subAbaPainel === 'relatorios'
+                      ? 'bg-[#2D254E] text-white'
+                      : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5" />
+                  Relatórios
+                </button>
+                <button
+                  type="button"
+                  onClick={() => selecionarAba('painel', { secao: 'configuracoes' })}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    subAbaPainel === 'configuracoes'
+                      ? 'bg-[#2D254E] text-white'
+                      : 'text-[#728168] hover:text-[#2D254E] hover:bg-[#F4F2F7]'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  Ajustes e LGPD
+                </button>
+              </div>
+
+              {subAbaPainel === 'minhaPagina' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               <form
                 onSubmit={handleSalvarPerfilPublico}
                 className="lg:col-span-6 bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4"
@@ -2071,163 +2378,99 @@ export function PainelArtesao() {
                 </button>
               </form>
 
-              <div className="lg:col-span-6 space-y-6">
-                <form
-                  onSubmit={handleAdicionarItemPortfolio}
-                  className="bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4"
-                >
-                  <h2 className="font-display text-xl font-semibold text-[#2D254E]">
-                    Adicionar peça ao portfólio
-                  </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      maxLength={80}
-                      value={novoTitulo}
-                      onChange={(e) => setNovoTitulo(e.target.value)}
-                      placeholder="Título da peça *"
-                      className="px-3.5 py-2 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg"
-                    />
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      maxLength={40}
-                      value={novaCategoria}
-                      onChange={(e) => setNovaCategoria(e.target.value)}
-                      placeholder="Categoria *"
-                      className="px-3.5 py-2 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg"
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={365}
-                      value={novoPrazo}
-                      onChange={(e) => setNovoPrazo(Number(e.target.value))}
-                      placeholder="Prazo (dias)"
-                      className="px-3.5 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg"
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      step="10"
-                      value={novoPreco}
-                      onChange={(e) => setNovoPreco(Number(e.target.value))}
-                      placeholder="Preço ref. (R$)"
-                      className="px-3.5 py-2 text-sm font-mono tabular-nums bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg"
-                    />
+              <div className="lg:col-span-6 bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-display text-lg font-semibold text-[#2D254E]">
+                      Portfólio público ({portfolio.length})
+                    </h3>
+                    <p className="text-xs text-[#728168] mt-0.5">
+                      Adicione fotos, descrições e valores de referência das suas peças.
+                    </p>
                   </div>
-                  <textarea
-                    rows={2}
-                    maxLength={400}
-                    value={novaDescricao}
-                    onChange={(e) => setNovaDescricao(e.target.value)}
-                    placeholder="Breve descrição de materiais e acabamento..."
-                    className="w-full px-3.5 py-2 text-sm bg-[#FAF9FC] border border-[#E4DFEC] rounded-lg"
-                  />
-
-                  <div className="flex flex-wrap items-center gap-4">
-                    <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border border-[#E4DFEC] bg-[#FAF9FC] text-xs font-medium cursor-pointer">
-                      <ImagePlus className="w-4 h-4" />
-                      {novaImagemBase64 ? 'Trocar foto' : 'Escolher foto (comprime auto)'}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        onChange={handleImagemPortfolio}
-                        className="sr-only"
-                      />
-                    </label>
-                    {novaImagemBase64 && (
-                      <img
-                        src={novaImagemBase64}
-                        alt="Pré-visualização"
-                        className="w-14 h-14 rounded-lg object-cover border border-[#E4DFEC]"
-                      />
-                    )}
-                  </div>
-
                   <button
-                    type="submit"
-                    disabled={salvandoItem}
-                    className="px-5 py-2.5 rounded-lg bg-[#2D254E] text-white text-sm font-semibold hover:bg-[#2D254E]/90 disabled:opacity-50 cursor-pointer"
+                    type="button"
+                    onClick={() => selecionarAba('portfolio')}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#2D254E] text-white text-xs font-semibold hover:bg-[#2D254E]/90 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    {salvandoItem ? 'Publicando...' : 'Publicar no portfólio'}
+                    <ImagePlus className="w-3.5 h-3.5" />
+                    {portfolio.length === 0 ? 'Adicionar primeira peça' : 'Gerenciar portfólio'}
                   </button>
-                </form>
+                </div>
 
-                <div className="bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4">
-                  <h3 className="font-display text-lg font-semibold text-[#2D254E]">
-                    Peças publicadas ({portfolio.length})
-                  </h3>
-                  {portfolio.length === 0 ? (
-                    <p className="text-sm text-[#728168]">
+                {portfolio.length === 0 ? (
+                  <div className="bg-[#FAF9FC] border border-[#E4DFEC] rounded-xl p-6 text-center space-y-2">
+                    <p className="text-sm font-medium text-[#2D254E]">
                       Nenhuma peça cadastrada ainda.
                     </p>
-                  ) : (
-                    <div className="divide-y divide-[#E4DFEC]">
-                      {portfolio.map((item) => (
-                        <div key={item.id} className="py-3 flex items-center justify-between gap-4">
-                          <div className="flex items-center gap-3 min-w-0">
-                            <img
-                              src={item.imagemBase64}
-                              alt={item.titulo}
-                              referrerPolicy="no-referrer"
-                              className="w-12 h-12 rounded-lg object-cover border border-[#E4DFEC] shrink-0"
-                            />
-                            <div className="min-w-0">
-                              <p className="text-sm font-semibold text-[#2D254E] truncate">
-                                {item.titulo}
-                              </p>
-                              <p className="text-xs text-[#728168]">
-                                {item.categoria} · {item.tempoProducaoDias}d ·{' '}
-                                <span className="font-mono tabular-nums">
-                                  {formatarMoedaBrl(item.precoReferencia)}
-                                </span>
-                              </p>
-                            </div>
+                    <p className="text-xs text-[#728168]">
+                      Clique em &ldquo;Adicionar primeira peça&rdquo; para publicar fotos e descrições na sua vitrine.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#E4DFEC]">
+                    {portfolio.slice(0, 6).map((item) => (
+                      <div key={item.id} className="py-3 flex items-center justify-between gap-4">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <img
+                            src={item.imagemBase64}
+                            alt={item.titulo}
+                            referrerPolicy="no-referrer"
+                            className="w-12 h-12 rounded-lg object-cover border border-[#E4DFEC] shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-[#2D254E] truncate">
+                              {item.titulo}
+                            </p>
+                            <p className="text-xs text-[#728168]">
+                              {item.categoria} · {item.tempoProducaoDias}d ·{' '}
+                              <span className="font-mono tabular-nums">
+                                {formatarMoedaBrl(item.precoReferencia)}
+                              </span>
+                            </p>
                           </div>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoverItemPortfolio(item.id)}
-                            aria-label={`Remover ${item.titulo}`}
-                            className="p-2 text-[#728168] hover:text-red-600 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
                         </div>
-                      ))}
-                    </div>
-                  )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setItemPortfolioEditando(item);
+                            selecionarAba('portfolio');
+                          }}
+                          className="text-xs font-medium text-[#2D254E] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Editar
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+              )}
+
+              {subAbaPainel === 'calculadora' && (
+                <div className="space-y-4">
+                  <div>
+                    <h2 className="font-display text-2xl font-semibold text-[#2D254E]">
+                      Simulador de precificação
+                    </h2>
+                    <p className="text-sm text-[#728168]">
+                      Iniciado com seus valores padrão de hora e margem. Para salvar preço em um pedido, abra o pedido no Quadro Kanban.
+                    </p>
+                  </div>
+                  <CalculadoraOrcamento
+                    valorHoraInicial={artesao.valorHoraPadrao ?? 20}
+                    margemInicial={artesao.margemPadrao ?? 25}
+                    mostrarModelosMateriais
+                    ehPremium={ehPremium}
+                    modelosMateriais={modelosMateriais}
+                    onSalvarModeloMaterial={handleSalvarModeloMaterial}
+                    onExcluirModeloMaterial={handleExcluirModeloMaterial}
+                  />
                 </div>
-              </div>
-            </div>
-          )}
+              )}
 
-          {aba === 'calculadora' && (
-            <div className="space-y-4">
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-[#2D254E]">
-                  Simulador de precificação
-                </h2>
-                <p className="text-sm text-[#728168]">
-                  Iniciado com seus valores padrão de hora e margem. Para salvar preço em um pedido, abra o pedido no Kanban.
-                </p>
-              </div>
-              <CalculadoraOrcamento
-                valorHoraInicial={artesao.valorHoraPadrao ?? 20}
-                margemInicial={artesao.margemPadrao ?? 25}
-                mostrarModelosMateriais
-                ehPremium={ehPremium}
-                modelosMateriais={modelosMateriais}
-                onSalvarModeloMaterial={handleSalvarModeloMaterial}
-                onExcluirModeloMaterial={handleExcluirModeloMaterial}
-              />
-            </div>
-          )}
-
-          {aba === 'relatorios' && (
+              {subAbaPainel === 'relatorios' && (
             <div className="space-y-6">
               <div>
                 <h2 className="font-display text-2xl font-semibold text-[#2D254E]">
@@ -2306,10 +2549,10 @@ export function PainelArtesao() {
                 </div>
               )}
             </div>
-          )}
+              )}
 
-          {aba === 'configuracoes' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {subAbaPainel === 'configuracoes' && (
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <form
                 onSubmit={handleSalvarConfiguracoes}
                 className="lg:col-span-6 bg-white border border-[#E4DFEC] rounded-2xl p-6 space-y-4"
@@ -2453,8 +2696,11 @@ export function PainelArtesao() {
                 </div>
               </div>
             </div>
+              )}
+            </div>
           )}
         </main>
+      </div>
       </div>
 
       {pedidoSelecionado && (
